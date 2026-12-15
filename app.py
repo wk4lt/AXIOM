@@ -54,9 +54,13 @@ with engine.begin() as c:
 
 domains = ["功能领域", "软件领域", "运控领域", "底软领域", "TestBench", "DevBench"]
 # Preserve the first 13 stored fields, including the retired domain slot.
-headers = "子系统 协同上游需求 需求编号 标题 PI 领域 变更说明 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 目标领域 目标子系统 目标SR编号 父需求编号".split()
-excel_indices = [0, 18, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 6]
-excel_headers = [headers[i] for i in excel_indices]
+headers = "子系统 协同上游需求 需求编号 标题 PI 领域 变更说明 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 协同下游领域 协同下游子系统 协同下游SR编号 父需求编号".split()
+# Display and Excel share one projection without moving persisted field slots.
+column_order = [0, 18, 1, 2, 15, 16, 17, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 6]
+orders = {d: [i for i in column_order if i != 1 or d != "功能领域"] for d in domains}
+legacy_order = [0, 18, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 6]
+legacy_headers = [headers[i] for i in legacy_order]
+legacy_headers[14:17] = ["目标领域", "目标子系统", "目标SR编号"]
 parent_types = {"SR": "IR", "AR": "SR"}
 targets = {
     "功能领域": ["软件领域", "运控领域", "底软领域", "TestBench"],
@@ -188,7 +192,7 @@ def meta(r: Request):
             ]
             for t in ["projects", "subsystems", "links"]
         }
-    return dict(**tables, domains=domains, headers=headers, order=excel_indices[1:], targets=targets, admin=admin(r))
+    return dict(**tables, domains=domains, headers=headers, order=column_order[1:], orders=orders, targets=targets, admin=admin(r))
 
 
 @app.post("/api/config", dependencies=[Depends(require)])
@@ -262,7 +266,7 @@ def target_pairs(sub, number):
     codes = [v.strip() for v in number.replace("\r\n", "\n").split("\n")]
     if len(subs) == 1:
         subs *= len(codes)
-    check(len(subs) == len(codes), "目标子系统请填一个共用值，或与目标 SR 编号逐行对应")
+    check(len(subs) == len(codes), "协同下游子系统请填一个共用值，或与协同下游SR编号逐行对应")
     return list(zip(subs, codes))
 
 
@@ -283,19 +287,19 @@ def validate(fields, domain, names):
     if kind in ("IR", "SR"):
         check(not any(c in fields[1] for c in ",，;；、\n\r"), f"请填写一个 {kind} 编号")
         check(dest in ("", "不涉及") and not sub and not number,
-              "IR 不允许跨领域协同，目标信息应留空" if kind == "IR" else "SR 的目标信息应留空")
+              "IR 不允许跨领域协同，协同下游信息应留空" if kind == "IR" else "SR 的协同下游信息应留空")
         fields[14] = ""
     else:
         if dest in ("", "不涉及"):
-            check(not sub and not number, "不涉及跨域时请清空目标子系统和目标SR编号")
+            check(not sub and not number, "不涉及跨域时请清空协同下游子系统和协同下游SR编号")
             fields[14] = "不涉及"
         else:
-            check(dest in targets.get(domain, []), "目标领域不允许或选择了多个领域")
+            check(dest in targets.get(domain, []), "协同下游领域不允许或选择了多个领域")
             pairs = target_pairs(sub, number)
             for system, code in pairs:
-                check(system in names, "请选择当前项目中的目标子系统")
-                check(code and not any(c in code for c in ",，;；、\r"), "目标 SR 编号每行填写一个，不能留空行")
-            check(len(set(pairs)) == len(pairs), "同一子系统的目标 SR 编号不能重复")
+                check(system in names, "请选择当前项目中的协同下游子系统")
+                check(code and not any(c in code for c in ",，;；、\r"), "协同下游SR编号每行填写一个，不能留空行")
+            check(len(set(pairs)) == len(pairs), "同一子系统的协同下游SR编号不能重复")
             fields[15] = pairs[0][0] if len({s for s, _ in pairs}) == 1 else "\n".join(s for s, _ in pairs)
             fields[16] = "\n".join(code for _, code in pairs)
     return encode(fields)
@@ -342,7 +346,7 @@ def trace_rows(c, p):
         if a["kind"] == "AR" and a["number"]:
             pairs = target_pairs(a["targetSub"], a["number"])
             for sub, code in pairs:
-                label = "目标 SR" if len(pairs) == 1 else f"目标 SR {sub} / {code}"
+                label = "协同下游 SR" if len(pairs) == 1 else f"协同下游 SR {sub} / {code}"
                 target = resolve(local.get((a["dest"], sub, code), []), label)
                 a["links"].append(dict(sub=sub, code=code, id=target))
                 if target:
@@ -507,14 +511,23 @@ def export(x: dict):
     wb = Workbook()
     ws = wb.active
     ws.title = "需求"
-    ws.append(excel_headers)
-    ws["B1"].comment = Comment("IR 留空。SR 可填本领域 IR 编号，AR 可填本领域 SR 编号。留空时独立显示。", "AXIOM")
-    ws["C1"].comment = Comment("可选的协同信息，不参与树形分组。", "AXIOM")
-    ws["N1"].comment = Comment("本领域层级为 IR → SR → AR。IR 不参与跨领域协同。", "AXIOM")
-    ws["O1"].comment = Comment("仅 AR 可填。每条 AR 只选一个目标领域，可在该领域内关联多个 SR。", "AXIOM")
-    ws["P1"].comment = Comment("同一子系统只填一次。跨子系统用 Alt+Enter 换行，与 Q 列逐行对应。", "AXIOM")
-    ws["Q1"].comment = Comment("多个目标 SR 用 Alt+Enter 换行，每行一个编号。每条 AR 只占一行。", "AXIOM")
-    for col, options in [("N", ["IR", "SR", "AR"]), ("O", targets.get(x.get("d"), []) + ["不涉及"])]:
+    domain = x.get("d", "软件领域")
+    check(domain in domains)
+    excel_indices = orders[domain]
+    ws.append([headers[i] for i in excel_indices])
+    letters = {key: get_column_letter(col) for col, key in enumerate(excel_indices, 1)}
+    notes = {
+        18: "IR 留空。SR 可填本领域 IR 编号，AR 可填本领域 SR 编号。留空时独立显示。",
+        1: "可选的协同信息，不参与树形分组。",
+        14: "本领域层级为 IR → SR → AR。IR 不参与跨领域协同。",
+        15: "仅 AR 可填。每条 AR 只选一个协同下游领域，可在该领域内关联多个 SR。",
+        16: f"共用一个子系统时只填一次。跨子系统用 Alt+Enter 换行，与 {letters[17]} 列逐行对应。",
+        17: "多个协同下游SR编号用 Alt+Enter 换行，每行一个编号。每条 AR 只占一行。",
+    }
+    for key, note in notes.items():
+        if key in letters:
+            ws[letters[key] + "1"].comment = Comment(note, "AXIOM")
+    for col, options in [(letters[14], ["IR", "SR", "AR"]), (letters[15], targets.get(domain, []) + ["不涉及"])]:
         rule = DataValidation(type="list", formula1='"' + ",".join(options) + '"',
                               allow_blank=True, showErrorMessage=True, error="请从下拉列表中单选")
         ws.add_data_validation(rule)
@@ -534,18 +547,19 @@ def export(x: dict):
         for rownum, a in enumerate(rows, 2):
             values = [a["sub"]] + a["fields"]
             ws.append([values[i] for i in excel_indices])
-            for colidx in range(1, len(excel_headers) + 1):
+            for colidx in range(1, len(excel_indices) + 1):
                 cell = ws.cell(rownum, colidx)
                 cell.data_type = "s"
                 cell.alignment = Alignment(wrap_text=True, vertical="center")
-    for i, w in enumerate([20, 20, 24, 20, 38, 14, 12, 24, 18, 24, 18, 40, 40, 14, 18, 20, 22, 48], 1):
+    widths = {1:24, 3:38, 4:14, 6:48, 7:12, 8:24, 10:24, 12:40, 13:40, 14:14, 15:22, 16:24, 17:26}
+    for i, key in enumerate(excel_indices, 1):
         col = ws.column_dimensions[get_column_letter(i)]
-        col.width = w
+        col.width = widths.get(key, 20)
         col.number_format = "@"
         h = ws.cell(1, i)
         h.fill = PatternFill("solid", fgColor="1558C6")
         h.font = Font(bold=True, color="FFFFFF")
-    ws.freeze_panes = "E2"
+    ws.freeze_panes = letters[15] + "2"
     ws.auto_filter.ref = ws.dimensions
     ws.row_dimensions[1].height = 24
     data = io.BytesIO()
@@ -575,10 +589,16 @@ def ingest(
         wb = load_workbook(io.BytesIO(content), read_only=True, keep_links=False)
         ws = wb.worksheets[0]
         ws.reset_dimensions()
-        rows = ws.iter_rows(max_col=len(excel_headers) + 1, max_row=5002)
+        rows = ws.iter_rows(max_col=len(column_order) + 1, max_row=5002)
         head = [v.value for v in next(rows)]
-        check("领域" not in head, "旧表包含「领域」，请下载新版 18 列模板")
-        check(head == excel_headers + [None], "表头与模板不一致，请按模板的 18 列顺序填写")
+        excel_indices = orders[d]
+        expected = [headers[i] for i in excel_indices]
+        if head == legacy_headers + [None]:
+            excel_indices = legacy_order
+        else:
+            check("领域" not in head, "旧表包含「领域」，请下载当前领域的新版模板")
+            check(head[:len(expected)] == expected and not any(head[len(expected):]),
+                  f"表头与{d}模板不一致，请使用当前页签的 {len(expected)} 列模板")
         with engine.begin() as c:
             c.exec_driver_sql("BEGIN IMMEDIATE")
             names = project_names(c, p)
@@ -594,11 +614,11 @@ def ingest(
                         "请将公式或错误单元格转换为值",
                     )
                     vals = ["" if a.value is None else str(a.value) for a in cells]
-                    check(not vals[-1], "超出 18 列")
+                    check(not any(vals[len(excel_indices):]), f"超出 {len(excel_indices)} 列")
                     name = vals[0].strip()
                     check(name in names, "子系统为空或未关联到当前项目")
                     fields = [""] * (len(headers) - 1)
-                    for index, value in zip(excel_indices[1:], vals[1:-1]):
+                    for index, value in zip(excel_indices[1:], vals[1:]):
                         fields[index - 1] = value
                     valid.append((p, names[name], d, validate(fields, d, names)))
                     lines.append(n)

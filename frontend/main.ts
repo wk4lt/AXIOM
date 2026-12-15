@@ -46,7 +46,7 @@ const app = createApp({
       auth = ref<any>({}),
       input = ref(),
       loading = ref(false);
-    const formIndices = computed(() => (m.order || []).map((i: number) => i-1));
+    const formIndices = computed(() => (m.orders?.[f.d]?.slice(1) || []).map((i: number) => i-1));
     const tracing = ref(false), nodes = ref<any[]>([]), rootId = ref<number>();
     // IR is only a grouping level in domain lists. Drop its edges before
     // finding trace roots, but keep incoming AR → SR links and the saved parent.
@@ -365,7 +365,7 @@ const app = createApp({
       );
       a.download =
         mode === "template"
-          ? "需求导入模板.xlsx"
+          ? f.d + "需求导入模板.xlsx"
           : project.value.name + "_" + f.d + "需求.xlsx";
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 3000);
@@ -452,9 +452,9 @@ app.component("SrPicker", {
     });
     function append() {
       const d = domain.value || manualDomain.value;
-      if (!d || !sub.value || !code.value.trim()) return ElMessage.warning("请填写完整的目标信息");
+      if (!d || !sub.value || !code.value.trim()) return ElMessage.warning("请填写完整的协同下游信息");
       const key = JSON.stringify([d,sub.value,code.value.trim()]);
-      if (props.selected.includes(key)) return ElMessage.warning("该目标已选择");
+      if (props.selected.includes(key)) return ElMessage.warning("该下游 SR 已选择");
       emit("pick", [...props.selected, key]);
       code.value = "";
     }
@@ -463,27 +463,27 @@ app.component("SrPicker", {
   template: `
     <div class="sr-picker">
       <div class="line">
-        <strong>跨领域关联 · 已选 {{selected.length}} 条 SR</strong>
+        <strong>协同下游 · 已选 {{selected.length}} 条 SR</strong>
         <el-button v-if="selected.length" link type="danger" @click="$emit('pick', [])">全部解除</el-button>
         <el-button link type="primary" style="margin-left:auto" @click="manual=!manual">{{manual?'收起手填':'手动添加'}}</el-button>
       </div>
       <el-select :model-value="selected" multiple filterable :reserve-keyword="false" @update:model-value="$emit('pick', $event)"
-        placeholder="搜索目标 SR 编号、标题、领域或子系统，可多选"
+        placeholder="搜索协同下游SR编号、标题、领域或子系统，可多选"
         no-data-text="暂无可选 SR，可手动添加">
         <el-option v-for="n in available" :key="n.key" :value="n.key" :disabled="n.ambiguous && !selected.includes(n.key)"
           :label="n.label + (n.ambiguous ? '（重号）' : '')"/>
       </el-select>
       <div class="manual-sr" v-if="manual">
-        <el-select v-if="!domain" v-model="manualDomain" placeholder="目标领域">
+        <el-select v-if="!domain" v-model="manualDomain" placeholder="协同下游领域">
           <el-option v-for="d in domains" :key="d" :value="d"/>
         </el-select>
-        <el-select v-model="sub" filterable placeholder="目标子系统">
+        <el-select v-model="sub" filterable placeholder="协同下游子系统">
           <el-option v-for="s in systems" :key="s.id" :value="s.name"/>
         </el-select>
-        <el-input v-model="code" placeholder="目标 SR 编号" @keyup.enter="append"/>
+        <el-input v-model="code" placeholder="协同下游SR编号" @keyup.enter="append"/>
         <el-button @click="append" type="primary" plain>添加</el-button>
       </div>
-      <p>{{domain ? '可继续选择' + domain + '的 SR，切换领域请先全部解除。' : '同一条 AR 的多个目标 SR 需属于同一领域，可跨子系统。'}}</p>
+      <p>{{domain ? '可继续选择' + domain + '的 SR，切换领域请先全部解除。' : '同一条 AR 的多个下游 SR 需属于同一领域，可跨子系统。'}}</p>
     </div>`
 });
 app.config.errorHandler = show;

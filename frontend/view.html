@@ -329,7 +329,7 @@
   destroy-on-close
   align-center
   :width="panel==='link'?'610px':panel==='edit'?'790px':panel==='import'?'580px':'440px'"
-  :title="panel==='link'?'关联目标 SR':panel==='edit'?(edit.id?'编辑':'新建')+edit.d+'需求':panel==='login'?'管理员登录':panel==='password'?'修改管理员密码':'批量导入'+f.d+'需求'"
+  :title="panel==='link'?'关联下游 SR':panel==='edit'?(edit.id?'编辑':'新建')+edit.d+'需求':panel==='login'?'管理员登录':panel==='password'?'修改管理员密码':'批量导入'+f.d+'需求'"
 >
   <template v-if="panel==='link'">
     <div class="link-summary">
@@ -358,17 +358,17 @@
           <el-option v-if="!tracing" value="IR"/><el-option value="SR"/><el-option value="AR"/>
         </el-select>
       </label>
-      <label>需求编号<el-input v-model="edit.fields[1]" placeholder="请输入编号"/></label>
       <label v-if="showParent">父需求编号
         <el-select v-model="edit.fields[17]" filterable allow-create default-first-option clearable :value-on-clear="''"
           :placeholder="'选择或输入本领域父 '+parentKind+' 编号'">
           <el-option v-for="n in parents" :key="n.id" :value="n.code">{{n.code}} · {{n.sub}} · {{n.title}}</el-option>
         </el-select>
       </label>
-      <label>协同上游需求
+      <label v-if="m.orders[edit.d].includes(1)">协同上游需求
         <el-input v-model="edit.fields[0]" placeholder="选填，不参与树形分组"/>
       </label>
       <small class="wide" v-if="showParent && edit.fields[17] && parents.filter(n=>n.code===edit.fields[17]).length!==1">父需求 {{parentKind}} 未找到或重号，保存后将单独显示。</small>
+      <label>需求编号<el-input v-model="edit.fields[1]" placeholder="请输入编号"/></label>
       <sr-picker v-if="edit.fields[13]==='AR' && destinations.length" class="wide"
         :selected="selectedSR" :options="candidates" :domains="destinations" :systems="subs" @pick="pickSR"/>
       <label v-for="i in formIndices.filter(i=>i>=2 && i<=12)" :key="i"
@@ -415,7 +415,7 @@
       ><h3>已新增 {{report.count}} 条，失败 {{report.errors.length}} 条</h3>
       <p v-for="w in report.warnings">{{w}}</p><p v-for="e in report.errors">{{e}}</p></template
     >
-    <p>读取首个工作表，共 18 列。B 列父需求编号按 IR → SR → AR 填写，IR 无父需求且不参与跨领域协同。C 列为协同上游需求。多个目标 SR 在 Q 列用 Alt+Enter 换行，P 列填写共用子系统或逐行对应。第一列填写子系统名称，可包含多个子系统。</p>
+    <p>读取首个工作表，共 {{formIndices.length+1}} 列。请使用当前领域模板。第一列填写子系统名称，可包含多个子系统。多个协同下游SR编号用 Alt+Enter 换行，协同下游子系统填共用值或逐行对应。</p>
     <el-alert
       title="每行都会新增。重复上传会产生重复记录。"
       type="warning"

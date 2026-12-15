@@ -101,8 +101,20 @@ try:
     assert request("rows/5?p=-99")["fields"][17] == ""
     wb = request("export", dict(mode="template"))
     ws = wb.active
-    expected = "子系统 父需求编号 协同上游需求 需求编号 标题 PI 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 目标领域 目标子系统 目标SR编号 变更说明".split()
+    old_expected = "子系统 父需求编号 协同上游需求 需求编号 标题 PI 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 目标领域 目标子系统 目标SR编号 变更说明".split()
+    expected = "子系统 父需求编号 协同上游需求 需求编号 协同下游领域 协同下游子系统 协同下游SR编号 标题 PI 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 变更说明".split()
+    functional = [label for label in expected if label != "协同上游需求"]
     assert [a.value for a in ws[1]] == expected
+    for domain in info["domains"]:
+        columns = functional if domain == "功能领域" else expected
+        assert [info["headers"][i] for i in info["orders"][domain]] == columns
+        template = request("export", dict(mode="template", d=domain)).active
+        assert list(next(template.values)) == columns
+        dv = template.data_validations.dataValidation
+        assert str(dv[0].sqref) == ("P2:P5001" if domain == "功能领域" else "Q2:Q5001")
+        assert str(dv[1].sqref) == ("D2:D5001" if domain == "功能领域" else "E2:E5001")
+        assert template[template.freeze_panes].column == columns.index("协同下游领域")+1
+    print("PASS: all six domains, column order, dropdowns and freeze panes")
     legacy = request("export", dict(mode="template"))
     legacy.active.insert_cols(6)
     legacy.active["F1"] = "领域"
@@ -115,7 +127,7 @@ try:
                 sub,
                 "",
                 "001",
-                "00012",
+                "00012", "", "", "",
                 "测试",
                 "PI1",
                 "高",
@@ -124,7 +136,7 @@ try:
                 "X",
                 "V1",
                 "test",
-                "通过", "", "", "", "", "多行\n文字",
+                "通过", "", "多行\n文字",
             ]
         )
     buf = io.BytesIO()
@@ -138,8 +150,17 @@ try:
     for domain in info["domains"]:
         target = dict(p=1, d=domain)
         if domain != scope["d"]:
-            assert request("import?" + urlencode(target), buf.getvalue())["count"] == 2
+            content = buf.getvalue()
+            if domain == "功能领域":
+                assert "17 列" in request("import?" + urlencode(target), content, 400)["detail"]
+                copy = load_workbook(io.BytesIO(content))
+                copy.active.delete_cols(3)
+                out = io.BytesIO()
+                copy.save(out)
+                content = out.getvalue()
+            assert request("import?" + urlencode(target), content)["count"] == 2
         exported_rows = request("export", dict(**target, mode="all")).active
+        assert list(next(exported_rows.values)) == (functional if domain == "功能领域" else expected)
         assert exported_rows.max_row == (5 if domain == scope["d"] else 3)
         assert all(a["d"] == domain for a in rows(d=domain)["rows"])
     row = rows()["rows"][0]
@@ -153,7 +174,7 @@ try:
         w = request("export", dict(**scope, mode=mode, ids=[row["id"]], s=1))
         assert w.active.max_row == n + 1 and w.active["D2"].value == "00012"
         assert [cell.value for cell in w.active[1]] == expected
-        assert [cell.value for cell in w.active[2]][6:] == ["高", "3.5", "李", "X", "V1", "test", "通过", None, None, None, None, "多行\n文字"]
+        assert [cell.value for cell in w.active[2]][9:] == ["高", "3.5", "李", "X", "V1", "test", "通过", None, "多行\n文字"]
         if mode == "selected":
             exported = io.BytesIO()
             w.save(exported)
@@ -162,7 +183,7 @@ try:
             restored = rows(**other)["rows"][0]["fields"]
             assert restored == row["fields"][:4] + [""] + row["fields"][5:]
             assert rows()["rows"][0]["fields"][4] == "历史领域值"
-            assert w.active["E2"].data_type == "s"
+            assert w.active["H2"].data_type == "s"
     url = f"rows/{row['id']}?rev=2"
     request(url, None, 403, "DELETE")
     request("login", auth)
@@ -181,6 +202,9 @@ try:
     book = request("export", {"mode": "template", "d": "功能领域"})
     sheet = book.active
     assert "DevBench" not in sheet.data_validations.dataValidation[1].formula1
+    # The previous 18-column workbook remains readable, including hidden history.
+    for col, label in enumerate(old_expected, 1):
+        sheet.cell(1, col, label)
     sheet.append(["A", "F1", "外部需求-8", "A1"] + [""]*9 + ["AR", "软件领域", "B", "S1", "跨系统"])
     sheet.append(["A", "", "协同-1", "F1"] + [""]*9 + ["SR"])
     sheet.append(["A", "F1", "", "A2"] + [""]*9 + ["AR", "不涉及"])
@@ -189,7 +213,7 @@ try:
     book.save(data)
     report = request("import?" + urlencode(dict(p=2,d="功能领域")), data.getvalue())
     assert report["count"] == 3 and len(report["errors"]) == 1
-    assert report["warnings"] == ["第 2 行已导入，待关联：目标 SR 未找到"]
+    assert report["warnings"] == ["第 2 行已导入，待关联：协同下游 SR 未找到"]
     assert request("trace?p=1") == []
     add("软件领域", 2, "S1")
     add("软件领域", 2, "SA1", "S1", "DevBench", "A", "D1")
@@ -261,9 +285,9 @@ try:
     assert len(trace["S1"]["incoming"]) == 4
     assert trace["S2"]["incoming"] == [ar_id]
     multi = request("export", dict(p=2,d="功能领域",mode="selected",ids=[ar_id]))
-    assert multi.active.max_row == 2 and multi.active.max_column == 18
-    assert multi.active["P2"].value == "B\nA" and multi.active["Q2"].value == "S1\nS2"
-    multi.active["D2"] = "A7"
+    assert multi.active.max_row == 2 and multi.active.max_column == 17
+    assert multi.active["E2"].value == "B\nA" and multi.active["F2"].value == "S1\nS2"
+    multi.active["C2"] = "A7"
     data = io.BytesIO()
     multi.save(data)
     result = request("import?" + urlencode(dict(p=2,d="功能领域")), data.getvalue())
@@ -273,14 +297,16 @@ try:
     assert request(f"rows/{link}?p=2")["fields"][15] == "B2"
     assert not graph()["A1"]["issues"]
     exported = request("export",dict(p=2,d="功能领域",mode="selected",ids=[link]))
-    assert [c.value for c in exported.active[2]][13:] == ["AR","软件领域","B2","S1","跨系统"]
+    assert [c.value for c in exported.active[2]][3:6] == ["软件领域","B2","S1"]
+    assert [c.value for c in exported.active[2]][15:] == ["AR","跨系统"]
+    assert request(f"rows/{link}?p=2")["fields"][0] == "外部需求-8"
     add("软件领域", 2, "S1")
-    assert graph()["A1"]["issues"] == ["目标 SR 重号"] and not graph()["A1"]["children"]
+    assert graph()["A1"]["issues"] == ["协同下游 SR 重号"] and not graph()["A1"]["children"]
     partial = rows(p=2, d="功能领域", tree=True, keyword="A7")["rows"][0]
     assert partial["fields"][15] == "B2\nA"
     assert [t["id"] for t in partial["targets"]] == [None, trace["S2"]["id"]]
     assert graph()["A7"]["children"] == [trace["S2"]["id"]]
-    assert exported.active["B2"].value == "F1" and exported.active["C2"].value == "外部需求-8"
+    assert exported.active["B2"].value == "F1" and exported.active["C2"].value == "A1"
     edit = request(f"rows/{link}?p=2")
     edit["fields"][0] = "EXTRA-0"
     request("rows", edit)
@@ -293,14 +319,14 @@ try:
     assert request(f"rows/{link}?p=2")["fields"][0] == "EXTRA-0"
     print("PASS: independent parent, migration, clearing and reparenting")
     print("PASS: multi-target, shared SR, partial resolution, Excel round trip, rename")
-    print("PASS: SR/AR, trace, rename, cross-subsystem, isolation, ambiguous matches, 18 columns")
+    print("PASS: SR/AR, trace, rename, cross-subsystem, isolation, ambiguous matches, 17/18 columns")
     # Child-first Excel import, with two IR rows rejected independently.
     ir_scope = dict(p=1, d="功能领域")
     ir_book = request("export", dict(**ir_scope, mode="template"))
     sheet = ir_book.active
     assert "IR" in sheet.data_validations.dataValidation[0].formula1
     def ir_row(code, kind, parent="", dest="", system="", target=""):
-        return ["A", parent, "", code, "层级验证"] + [""] * 8 + [kind, dest, system, target, ""]
+        return ["A", parent, code, dest, system, target, "层级验证"] + [""] * 8 + [kind, ""]
 
     sheet.append(ir_row("L-AR", "AR", "L-SR"))
     sheet.append(ir_row("L-SR", "SR", "L-IR"))
@@ -320,8 +346,8 @@ try:
     assert mid["parentId"] == top["id"] and mid["children"][0]["parentId"] == mid["id"]
     assert rows(**ir_scope, tree=True, keyword="L-SR")["rows"][0]["fields"][13] == "SR"
     flat = request("export", dict(**ir_scope, mode="filter", keyword="层级验证")).active
-    assert flat.max_column == 18 and flat.max_row == 5
-    assert {r[3]:r[1] for r in list(flat.values)[1:]} == {
+    assert flat.max_column == 17 and flat.max_row == 5
+    assert {r[2]:r[1] for r in list(flat.values)[1:]} == {
         "L-IR":None, "L-SR":"L-IR", "L-SR2":"L-IR", "L-AR":"L-SR"}
     # Matching is by expected type and local domain. IR is never a cross-domain target.
     ir_fields = ["", "IR-only", "内部需求"] + [""] * 10 + ["IR", "", "", "", ""]
