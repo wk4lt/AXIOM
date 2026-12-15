@@ -17,6 +17,10 @@ with app.engine.begin() as db:
     legacy_rows = [(i, name, app.encode(["", "同一编号", str(i)] + [""] * 10))
                    for i, name in enumerate(["软件", "HELF领域", "底软领域"], 1)]
     db.exec_driver_sql("INSERT INTO requirements(id,p,s,d,fields) VALUES(?,-99,-99,?,?)", legacy_rows)
+    db.exec_driver_sql("INSERT INTO requirements(id,p,s,d,fields) VALUES(?,-99,-99,'功能领域',?)", [
+        (4, app.encode(["", "OLD-SR"] + [""] * 11 + ["SR", "", "", ""])),
+        (5, app.encode(["OLD-SR", "OLD-AR"] + [""] * 11 + ["AR", "不涉及", "", ""])),
+    ])
 subprocess.run([sys.executable, "-c", "import app"], check=True)
 with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
@@ -86,9 +90,18 @@ try:
         assert [a["id"] for a in migrated] == ids
         for a in migrated:
             assert a["fields"][:13] == json.loads(legacy_rows[a["id"] - 1][2])
+    old_group = rows(p=-99, d="功能领域", tree=True)["rows"][0]
+    migrated_ar = old_group["children"][0]
+    assert migrated_ar["fields"][17] == migrated_ar["fields"][0] == "OLD-SR"
+    assert migrated_ar["rev"] == 2
+    migrated_ar["fields"][17] = ""
+    request("rows", migrated_ar)
+    subprocess.run([sys.executable, "-c", "import app"], check=True)
+    assert rows(p=-99, d="功能领域", tree=True)["groups"] == 2
+    assert request("rows/5?p=-99")["fields"][17] == ""
     wb = request("export", dict(mode="template"))
     ws = wb.active
-    expected = "子系统 协同上游需求 需求编号 标题 PI 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 目标领域 目标子系统 目标SR编号 变更说明".split()
+    expected = "子系统 父需求编号 协同上游需求 需求编号 标题 PI 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 目标领域 目标子系统 目标SR编号 变更说明".split()
     assert [a.value for a in ws[1]] == expected
     legacy = request("export", dict(mode="template"))
     legacy.active.insert_cols(6)
@@ -100,6 +113,7 @@ try:
         ws.append(
             [
                 sub,
+                "",
                 "001",
                 "00012",
                 "测试",
@@ -137,9 +151,9 @@ try:
     assert rows(keyword="=1")["total"] == 1 and rows(pi="PI1")["total"] == 4
     for mode, n in [("selected", 1), ("filter", 2), ("all", 4)]:
         w = request("export", dict(**scope, mode=mode, ids=[row["id"]], s=1))
-        assert w.active.max_row == n + 1 and w.active["C2"].value == "00012"
+        assert w.active.max_row == n + 1 and w.active["D2"].value == "00012"
         assert [cell.value for cell in w.active[1]] == expected
-        assert [cell.value for cell in w.active[2]][5:] == ["高", "3.5", "李", "X", "V1", "test", "通过", None, None, None, None, "多行\n文字"]
+        assert [cell.value for cell in w.active[2]][6:] == ["高", "3.5", "李", "X", "V1", "test", "通过", None, None, None, None, "多行\n文字"]
         if mode == "selected":
             exported = io.BytesIO()
             w.save(exported)
@@ -148,7 +162,7 @@ try:
             restored = rows(**other)["rows"][0]["fields"]
             assert restored == row["fields"][:4] + [""] + row["fields"][5:]
             assert rows()["rows"][0]["fields"][4] == "历史领域值"
-            assert w.active["D2"].data_type == "s"
+            assert w.active["E2"].data_type == "s"
     url = f"rows/{row['id']}?rev=2"
     request(url, None, 403, "DELETE")
     request("login", auth)
@@ -158,7 +172,7 @@ try:
     request(url, None, 200, "DELETE")
     assert rows()["total"] == 3
     def add(domain, sub, code, parent="", dest="", target="", number="", status=200):
-        fields = [parent, code, "示例"] + [""] * 10 + ["AR" if parent else "SR", dest, target, number]
+        fields = ["", code, "示例"] + [""] * 10 + ["AR" if parent else "SR", dest, target, number, parent]
         return request("rows", dict(p=2, s=sub, d=domain, fields=fields), status)
 
     def graph():
@@ -167,10 +181,10 @@ try:
     book = request("export", {"mode": "template", "d": "功能领域"})
     sheet = book.active
     assert "DevBench" not in sheet.data_validations.dataValidation[1].formula1
-    sheet.append(["A", "F1", "A1"] + [""]*9 + ["AR", "软件领域", "B", "S1", "跨系统"])
-    sheet.append(["A", "", "F1"] + [""]*9 + ["SR"])
-    sheet.append(["A", "F1", "A2"] + [""]*9 + ["AR", "不涉及"])
-    sheet.append(["A", "F1", "A3"] + [""]*9 + ["AR", "DevBench", "A", "D1"])
+    sheet.append(["A", "F1", "外部需求-8", "A1"] + [""]*9 + ["AR", "软件领域", "B", "S1", "跨系统"])
+    sheet.append(["A", "", "协同-1", "F1"] + [""]*9 + ["SR"])
+    sheet.append(["A", "F1", "", "A2"] + [""]*9 + ["AR", "不涉及"])
+    sheet.append(["A", "F1", "", "A3"] + [""]*9 + ["AR", "DevBench", "A", "D1"])
     data = io.BytesIO()
     book.save(data)
     report = request("import?" + urlencode(dict(p=2,d="功能领域")), data.getvalue())
@@ -219,7 +233,7 @@ try:
         code = "SR-" + domain
         add(domain, 2, code)
         ar = request(f"rows/{ar_id}?p=2")
-        ar["fields"][14:] = [domain, "B", code]
+        ar["fields"][14:17] = [domain, "B", code]
         request("rows", ar)
         trace = graph()
         assert trace["A2"]["children"] == [trace[code]["id"]]
@@ -227,7 +241,7 @@ try:
         assert sum(ar_id in n["incoming"] for n in trace.values()) == 1
         assert trace["S1"]["incoming"] == [children[0]["id"], children[2]["id"]]
     ar = request(f"rows/{ar_id}?p=2")
-    ar["fields"][14:] = ["不涉及", "", ""]
+    ar["fields"][14:17] = ["不涉及", "", ""]
     request("rows", ar)
     assert not any(ar_id in n["incoming"] for n in graph().values())
     print("PASS: functional AR link, rebind and unlink across all four allowed domains")
@@ -239,7 +253,7 @@ try:
     add("功能领域", 1, "A7", "F1", "软件领域", "B", "S1\nS1", 400)
     add("功能领域", 1, "A7", "F1", "软件领域", "B\nA", "S1\nS2\nS3", 400)
     ar = request(f"rows/{ar_id}?p=2")
-    ar["fields"][14:] = ["软件领域", "B\nA", "S1\nS2"]
+    ar["fields"][14:17] = ["软件领域", "B\nA", "S1\nS2"]
     request("rows", ar)
     trace = graph()
     assert trace["A2"]["children"] == [trace["S1"]["id"], trace["S2"]["id"]]
@@ -247,9 +261,9 @@ try:
     assert len(trace["S1"]["incoming"]) == 4
     assert trace["S2"]["incoming"] == [ar_id]
     multi = request("export", dict(p=2,d="功能领域",mode="selected",ids=[ar_id]))
-    assert multi.active.max_row == 2 and multi.active.max_column == 17
-    assert multi.active["O2"].value == "B\nA" and multi.active["P2"].value == "S1\nS2"
-    multi.active["C2"] = "A7"
+    assert multi.active.max_row == 2 and multi.active.max_column == 18
+    assert multi.active["P2"].value == "B\nA" and multi.active["Q2"].value == "S1\nS2"
+    multi.active["D2"] = "A7"
     data = io.BytesIO()
     multi.save(data)
     result = request("import?" + urlencode(dict(p=2,d="功能领域")), data.getvalue())
@@ -259,15 +273,27 @@ try:
     assert request(f"rows/{link}?p=2")["fields"][15] == "B2"
     assert not graph()["A1"]["issues"]
     exported = request("export",dict(p=2,d="功能领域",mode="selected",ids=[link]))
-    assert [c.value for c in exported.active[2]][12:] == ["AR","软件领域","B2","S1","跨系统"]
+    assert [c.value for c in exported.active[2]][13:] == ["AR","软件领域","B2","S1","跨系统"]
     add("软件领域", 2, "S1")
     assert graph()["A1"]["issues"] == ["目标 SR 重号"] and not graph()["A1"]["children"]
     partial = rows(p=2, d="功能领域", tree=True, keyword="A7")["rows"][0]
     assert partial["fields"][15] == "B2\nA"
     assert [t["id"] for t in partial["targets"]] == [None, trace["S2"]["id"]]
     assert graph()["A7"]["children"] == [trace["S2"]["id"]]
+    assert exported.active["B2"].value == "F1" and exported.active["C2"].value == "外部需求-8"
+    edit = request(f"rows/{link}?p=2")
+    edit["fields"][0] = "EXTRA-0"
+    request("rows", edit)
+    assert graph()["A1"]["parent"] == g["F1"]["id"]
+    edit = request(f"rows/{link}?p=2")
+    edit["fields"][17] = "EXTRA-1"
+    request("rows", edit)
+    after = graph()
+    assert after["A1"]["parent"] == after["EXTRA-1"]["id"]
+    assert request(f"rows/{link}?p=2")["fields"][0] == "EXTRA-0"
+    print("PASS: independent parent, migration, clearing and reparenting")
     print("PASS: multi-target, shared SR, partial resolution, Excel round trip, rename")
-    print("PASS: SR/AR, trace, rename, cross-subsystem, isolation, ambiguous matches, 17 columns")
+    print("PASS: SR/AR, trace, rename, cross-subsystem, isolation, ambiguous matches, 18 columns")
     request("password", {"old": auth["password"], "password": "new-temporary-only"})
     assert not request("meta")["admin"]
     request("login", auth, 401)

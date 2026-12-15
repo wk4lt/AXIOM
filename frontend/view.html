@@ -172,7 +172,10 @@
           <template #default="{row}">
             <el-popover v-if="i===0 && row.incoming.length" trigger="click" placement="bottom-start" :width="380">
               <template #reference>
-                <button class="source-link">{{row.incoming[0].code}}<b v-if="row.incoming.length>1">+{{row.incoming.length-1}}</b></button>
+                <div>
+                  <div v-if="row.fields[0]">{{row.fields[0]}}</div>
+                  <button class="source-link">{{row.incoming[0].code}}<b v-if="row.incoming.length>1">+{{row.incoming.length-1}}</b></button>
+                </div>
               </template>
               <strong>承接的上游 AR · {{row.incoming.length}} 条</strong>
               <div class="source-list">
@@ -181,7 +184,7 @@
                 </button>
               </div>
             </el-popover>
-            <el-link v-else-if="i===0 && row.parentId" type="primary" @click="editNode(row.parentId)">{{row.fields[0]}}</el-link>
+            <el-link v-else-if="i===17 && row.parentId" type="primary" @click="editNode(row.parentId)">{{row.fields[17]}}</el-link>
             <template v-else-if="i===1">
               <b v-if="row.fields[13]" class="kind" :class="row.fields[13]">{{row.fields[13]}}</b>
               <el-link type="primary" @click="open('edit',row)">{{row.fields[i]||'查看 / 编辑'}}</el-link>
@@ -356,16 +359,18 @@
         </el-select>
       </label>
       <label>需求编号<el-input v-model="edit.fields[1]" placeholder="请输入编号"/></label>
-      <sr-picker v-if="edit.fields[13]==='AR' && destinations.length" class="wide"
-        :selected="selectedSR" :options="candidates" :domains="destinations" :systems="subs" @pick="pickSR"/>
-      <label v-if="edit.fields[13]!=='SR'">协同上游需求
-        <el-select v-model="edit.fields[0]" filterable allow-create default-first-option clearable placeholder="选择或输入本领域 SR 编号">
-          <el-option v-for="n in upstreamSR" :key="n.id" :value="n.code">{{n.code}} · {{n.sub}} · {{n.title}}</el-option>
+      <label v-if="edit.fields[13]==='AR'">父需求编号
+        <el-select v-model="edit.fields[17]" filterable allow-create default-first-option clearable :value-on-clear="''"
+          placeholder="选择或输入本领域父 SR 编号">
+          <el-option v-for="n in parentSR" :key="n.id" :value="n.code">{{n.code}} · {{n.sub}} · {{n.title}}</el-option>
         </el-select>
       </label>
-      <template v-if="edit.fields[13]==='AR'">
-        <small class="wide" v-if="edit.fields[0] && upstreamSR.filter(n=>n.code===edit.fields[0]).length!==1">上游 SR 未找到或重号，保存后将显示为待关联。</small>
-      </template>
+      <label>协同上游需求
+        <el-input v-model="edit.fields[0]" placeholder="选填，不参与树形分组"/>
+      </label>
+      <small class="wide" v-if="edit.fields[17] && parentSR.filter(n=>n.code===edit.fields[17]).length!==1">父需求未找到或重号，保存后将单独显示。</small>
+      <sr-picker v-if="edit.fields[13]==='AR' && destinations.length" class="wide"
+        :selected="selectedSR" :options="candidates" :domains="destinations" :systems="subs" @pick="pickSR"/>
       <label v-for="i in formIndices.filter(i=>i>=2 && i<=12)" :key="i"
         :class="{wide:[2,3,5,10,11,12].includes(i)}"
         >{{m.headers[i+1]}}<el-input v-model="edit.fields[i]"
@@ -410,7 +415,7 @@
       ><h3>已新增 {{report.count}} 条，失败 {{report.errors.length}} 条</h3>
       <p v-for="w in report.warnings">{{w}}</p><p v-for="e in report.errors">{{e}}</p></template
     >
-    <p>读取首个工作表，共 17 列。多个目标 SR 在 P 列用 Alt+Enter 换行，O 列填写共用子系统或逐行对应。第一列填写子系统名称，可包含多个子系统。</p>
+    <p>读取首个工作表，共 18 列。B 列为父需求编号，C 列为协同上游需求。多个目标 SR 在 Q 列用 Alt+Enter 换行，P 列填写共用子系统或逐行对应。第一列填写子系统名称，可包含多个子系统。</p>
     <el-alert
       title="每行都会新增。重复上传会产生重复记录。"
       type="warning"

@@ -44,10 +44,18 @@ with engine.begin() as c:
         [("软件领域", "软件"), ("底软领域", "HELF领域")],
     )
 
+    # Only legacy typed ARs stored the tree key in slot 0. Never backfill
+    # again after slot 17 exists, even if the user explicitly cleared it.
+    c.exec_driver_sql("""
+        UPDATE requirements
+        SET fields=json_insert(fields,'$[17]',json_extract(fields,'$[0]')), rev=rev+1
+        WHERE json_array_length(fields)=17 AND json_extract(fields,'$[13]')='AR'
+    """)
+
 domains = ["功能领域", "软件领域", "运控领域", "底软领域", "TestBench", "DevBench"]
 # Preserve the first 13 stored fields, including the retired domain slot.
-headers = "子系统 协同上游需求 需求编号 标题 PI 领域 变更说明 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 目标领域 目标子系统 目标SR编号".split()
-excel_indices = [0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 6]
+headers = "子系统 协同上游需求 需求编号 标题 PI 领域 变更说明 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 目标领域 目标子系统 目标SR编号 父需求编号".split()
+excel_indices = [0, 18, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 6]
 excel_headers = [headers[i] for i in excel_indices]
 targets = {
     "功能领域": ["软件领域", "运控领域", "底软领域", "TestBench"],
@@ -57,7 +65,7 @@ targets = {
 
 def unpack(raw):
     fields = json.loads(raw)
-    return fields + [""] * (17 - len(fields))
+    return fields + [""] * (18 - len(fields))
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -234,7 +242,7 @@ def config(x: dict):
 def encode(fields):
     check(
         isinstance(fields, list)
-        and len(fields) in (13, 17)
+        and len(fields) in (13, 17, 18)
         and all(
             isinstance(v, str)
             and len(v) <= 32767
@@ -259,19 +267,18 @@ def target_pairs(sub, number):
 
 def validate(fields, domain, names):
     raw = encode(fields)
-    check(len(fields) == 17, "请刷新页面后使用新版表单")
+    check(len(fields) == 18, "请刷新页面后使用新版表单")
     if not any(fields[13:]):
         return raw  # Keep legacy text unchanged until a type is assigned.
-    for i in (0, 1, 13, 14, 15, 16):
+    for i in (1, 13, 14, 15, 16, 17):
         fields[i] = fields[i].strip()
-    kind, dest, sub, number = fields[13:]
+    kind, dest, sub, number = fields[13:17]
     check(kind in ("SR", "AR") and fields[1], "请填写需求类型和需求编号")
     if kind == "SR":
         check(not any(c in fields[1] for c in ",，;；、\n\r"), "请填写一个 SR 编号")
-        check(not fields[0] and not any(fields[14:]), "SR 的协同上游需求和目标信息应留空")
+        check(not any(fields[14:]), "SR 的父需求编号和目标信息应留空")
     else:
-        check(fields[0], "AR 需填写协同上游需求（本领域 SR 编号）")
-        check(not any(c in fields[0] for c in ",，;；、\n\r"), "协同上游需求只能填写一个 SR 编号")
+        check(not any(c in fields[17] for c in ",，;；、\n\r"), "父需求编号只能填写一个本领域 SR 编号")
         if dest in ("", "不涉及"):
             check(not sub and not number, "不涉及跨域时请清空目标子系统和目标SR编号")
             fields[14] = "不涉及"
@@ -296,15 +303,15 @@ def project_names(c, p):
 def trace_rows(c, p):
     # Resolve against the entire project, independent of list filters and import order.
     nodes, local, by_domain = {}, {}, {}
-    sql = """SELECT r.id,r.s,r.d,t.name, json_extract(fields,'$[0]'),
+    sql = """SELECT r.id,r.s,r.d,t.name, json_extract(fields,'$[17]'),
         json_extract(fields,'$[1]'),json_extract(fields,'$[2]'),
         json_extract(fields,'$[13]'),json_extract(fields,'$[14]'),
         json_extract(fields,'$[15]'),json_extract(fields,'$[16]')
         FROM requirements r JOIN subsystems t ON t.id=r.s
         WHERE r.p=? AND json_extract(fields,'$[13]') IN ('SR','AR') ORDER BY r.id"""
-    for ident, sid, d, sub, upstream, code, title, kind, dest, target_sub, number in c.exec_driver_sql(sql, (p,)):
+    for ident, sid, d, sub, parent_code, code, title, kind, dest, target_sub, number in c.exec_driver_sql(sql, (p,)):
         nodes[ident] = dict(id=ident, s=sid, d=d, sub=sub, code=code, title=title,
-                            kind=kind, upstream=upstream, dest=dest, targetSub=target_sub,
+                            kind=kind, parentCode=parent_code, dest=dest, targetSub=target_sub,
                             number=number, links=[], issues=[], children=[], incoming=[])
         if kind == "SR":
             local.setdefault((d, sub, code), []).append(ident)
@@ -316,7 +323,9 @@ def trace_rows(c, p):
             if len(matches) == 1:
                 return matches[0]
             a["issues"].append(label + (" 重号" if matches else " 未找到"))
-        parent = resolve(by_domain.get((a["d"], a["upstream"]), []), "上游 SR")
+        parent = None
+        if a["parentCode"]:
+            parent = resolve(by_domain.get((a["d"], a["parentCode"]), []), "父需求 SR")
         if parent:
             nodes[parent]["children"].append(a["id"])
             a["parent"] = parent
@@ -481,10 +490,12 @@ def export(x: dict):
     ws = wb.active
     ws.title = "需求"
     ws.append(excel_headers)
-    ws["N1"].comment = Comment("一条 AR 只选一个目标领域，可在该领域内关联多个 SR。", "AXIOM")
-    ws["O1"].comment = Comment("同一子系统只填一次。跨子系统用 Alt+Enter 换行，与 P 列逐行对应。", "AXIOM")
-    ws["P1"].comment = Comment("多个目标 SR 用 Alt+Enter 换行，每行一个编号。每条 AR 只占一行。", "AXIOM")
-    for col, options in [("M", ["SR", "AR"]), ("N", targets.get(x.get("d"), []) + ["不涉及"])]:
+    ws["B1"].comment = Comment("AR 填写本领域父 SR 编号，留空时独立显示。SR 留空。", "AXIOM")
+    ws["C1"].comment = Comment("可选的协同信息，不参与树形分组。", "AXIOM")
+    ws["O1"].comment = Comment("一条 AR 只选一个目标领域，可在该领域内关联多个 SR。", "AXIOM")
+    ws["P1"].comment = Comment("同一子系统只填一次。跨子系统用 Alt+Enter 换行，与 Q 列逐行对应。", "AXIOM")
+    ws["Q1"].comment = Comment("多个目标 SR 用 Alt+Enter 换行，每行一个编号。每条 AR 只占一行。", "AXIOM")
+    for col, options in [("N", ["SR", "AR"]), ("O", targets.get(x.get("d"), []) + ["不涉及"])]:
         rule = DataValidation(type="list", formula1='"' + ",".join(options) + '"',
                               allow_blank=True, showErrorMessage=True, error="请从下拉列表中单选")
         ws.add_data_validation(rule)
@@ -508,14 +519,14 @@ def export(x: dict):
                 cell = ws.cell(rownum, colidx)
                 cell.data_type = "s"
                 cell.alignment = Alignment(wrap_text=True, vertical="center")
-    for i, w in enumerate([20, 20, 20, 38, 14, 12, 24, 18, 24, 18, 40, 40, 14, 18, 20, 22, 48], 1):
+    for i, w in enumerate([20, 20, 24, 20, 38, 14, 12, 24, 18, 24, 18, 40, 40, 14, 18, 20, 22, 48], 1):
         col = ws.column_dimensions[get_column_letter(i)]
         col.width = w
         col.number_format = "@"
         h = ws.cell(1, i)
         h.fill = PatternFill("solid", fgColor="1558C6")
         h.font = Font(bold=True, color="FFFFFF")
-    ws.freeze_panes = "D2"
+    ws.freeze_panes = "E2"
     ws.auto_filter.ref = ws.dimensions
     ws.row_dimensions[1].height = 24
     data = io.BytesIO()
@@ -547,8 +558,8 @@ def ingest(
         ws.reset_dimensions()
         rows = ws.iter_rows(max_col=len(excel_headers) + 1, max_row=5002)
         head = [v.value for v in next(rows)]
-        check("领域" not in head, "旧表包含「领域」，请下载新版 17 列模板")
-        check(head == excel_headers + [None], "表头与模板不一致，请按模板的 17 列顺序填写")
+        check("领域" not in head, "旧表包含「领域」，请下载新版 18 列模板")
+        check(head == excel_headers + [None], "表头与模板不一致，请按模板的 18 列顺序填写")
         with engine.begin() as c:
             c.exec_driver_sql("BEGIN IMMEDIATE")
             names = project_names(c, p)
@@ -564,7 +575,7 @@ def ingest(
                         "请将公式或错误单元格转换为值",
                     )
                     vals = ["" if a.value is None else str(a.value) for a in cells]
-                    check(not vals[-1], "超出 17 列")
+                    check(not vals[-1], "超出 18 列")
                     name = vals[0].strip()
                     check(name in names, "子系统为空或未关联到当前项目")
                     fields = [""] * (len(headers) - 1)

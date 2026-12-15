@@ -68,7 +68,7 @@ const app = createApp({
     });
     // Use compound keys so an unresolved reference survives editing the other links.
     const selectedSR = computed(() => {
-      const [domain, sub, code] = edit.value.fields.slice(14);
+      const [domain, sub, code] = edit.value.fields.slice(14,17);
       if (!code) return [];
       const subs = sub.split("\n");
       return code.split("\n").map((c:string,i:number) =>
@@ -81,12 +81,12 @@ const app = createApp({
         new Set(systems).size === 1 ? systems[0] : systems.join("\n"),
         pairs.map(p => p[2]).join("\n"));
     }
-    const upstreamSR = computed(() => nodes.value.filter(n => n.kind==="SR" && n.d===edit.value.d));
+    const parentSR = computed(() => nodes.value.filter(n => n.kind==="SR" && n.d===edit.value.d));
     function changeType(kind:string) {
       const a = edit.value.fields;
       a[14] = kind==="AR" ? "不涉及" : "";
       a[15] = a[16] = "";
-      if (kind==="SR") a[0] = "";
+      if (kind==="SR") a[17] = "";
     }
     async function refreshGraph() {
       const p = f.p;
@@ -141,9 +141,9 @@ const app = createApp({
         let width = Math.max(heading, index === 3 ? 170 : 76);
         for (const row of pageRows.value) {
           const text = index ? row.fields[index - 1] : row.sub;
-          const value = index === 1 && row.incoming?.length ? row.incoming[0].code : index === 2 && !text ? "查看 / 编辑" : text;
+          const value = index === 1 && !text && row.incoming?.length ? row.incoming[0].code : index === 2 && !text ? "查看 / 编辑" : text;
           if (index === 3 && row.fields[16]) {
-            width = Math.max(width, Math.ceil(ctx.measureText(row.fields.slice(14).join(" · ")).width) + 130);
+            width = Math.max(width, Math.ceil(ctx.measureText(row.fields.slice(14,17).join(" · ")).width) + 130);
           }
           const length = ctx.measureText(value.slice(0, 128).replace(/\s+/g, " ")).width;
           width = Math.max(width, Math.ceil(length) + ([88, 85, 100, 118][index] ?? (index === 7 ? 52 : 32)));
@@ -246,7 +246,7 @@ const app = createApp({
           return ElMessage.warning("请先由管理员为项目关联子系统");
         edit.value = row
           ? {id: row.id, rev: row.rev, p: row.p, d: row.d, s: row.s, fields: [...row.fields]}
-          : { p: f.p, d: f.d, s: f.s || undefined, fields: Array(17).fill("") };
+          : { p: f.p, d: f.d, s: f.s || undefined, fields: Array(18).fill("") };
         if (!row) edit.value.fields[13] = "SR";
         if (!tracing.value) refreshGraph().catch(show);
       }
@@ -393,7 +393,7 @@ const app = createApp({
       download,
       pick,
       widths, manual, resize, formIndices, tracing, nodes, graph, focus, rootId,
-      candidates, selectedSR, pickSR, showGraph, editNode, destinations, changeType, upstreamSR,
+      candidates, selectedSR, pickSR, showGraph, editNode, destinations, changeType, parentSR,
     };
   },
 });
@@ -412,7 +412,7 @@ app.component("TraceNode", {
         <small v-if="node.incoming?.length">承接 {{node.incoming.length}} 条上游 AR</small>
         <em v-if="node.issues.length">{{node.issues.join(' · ')}}</em>
         <small v-for="t in node.links.filter(t=>!t.id)" :key="JSON.stringify(t)">{{node.dest}} · {{t.sub}} · {{t.code}}</small>
-        <small v-if="node.kind==='AR' && !node.parent">上游 {{node.upstream}}</small>
+        <small v-if="node.kind==='AR' && node.parentCode && !node.parent">父需求 {{node.parentCode}}</small>
       </button>
       <div v-if="node.children.length" class="branches" :class="{cross:node.kind==='AR'}">
         <trace-node v-for="id in node.children" :key="id" :node="graph.get(id)" :graph="graph" :on-edit-node="onEditNode" />
