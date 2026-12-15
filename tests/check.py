@@ -85,10 +85,10 @@ try:
         migrated = rows(p=-99, d=domain)["rows"]
         assert [a["id"] for a in migrated] == ids
         for a in migrated:
-            assert a["fields"] == json.loads(legacy_rows[a["id"] - 1][2])
+            assert a["fields"][:13] == json.loads(legacy_rows[a["id"] - 1][2])
     wb = request("export", dict(mode="template"))
     ws = wb.active
-    expected = "子系统 父需求编号 需求编号 标题 PI 变更说明 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果".split()
+    expected = "子系统 协同上游需求 需求编号 标题 PI 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 目标领域 目标子系统 目标SR编号 变更说明".split()
     assert [a.value for a in ws[1]] == expected
     legacy = request("export", dict(mode="template"))
     legacy.active.insert_cols(6)
@@ -104,14 +104,13 @@ try:
                 "00012",
                 "测试",
                 "PI1",
-                "多行\n文字",
                 "高",
                 "3.5",
                 "李",
                 "X",
                 "V1",
                 "test",
-                "通过",
+                "通过", "", "", "", "", "多行\n文字",
             ]
         )
     buf = io.BytesIO()
@@ -140,7 +139,7 @@ try:
         w = request("export", dict(**scope, mode=mode, ids=[row["id"]], s=1))
         assert w.active.max_row == n + 1 and w.active["C2"].value == "00012"
         assert [cell.value for cell in w.active[1]] == expected
-        assert [cell.value for cell in w.active[2]][5:] == ["多行\n文字", "高", "3.5", "李", "X", "V1", "test", "通过"]
+        assert [cell.value for cell in w.active[2]][5:] == ["高", "3.5", "李", "X", "V1", "test", "通过", None, None, None, None, "多行\n文字"]
         if mode == "selected":
             exported = io.BytesIO()
             w.save(exported)
@@ -158,6 +157,48 @@ try:
     request("config", dict(table="subsystems", id=1, delete=True), 409)
     request(url, None, 200, "DELETE")
     assert rows()["total"] == 3
+    def add(domain, sub, code, parent="", dest="", target="", number="", status=200):
+        fields = [parent, code, "示例"] + [""] * 10 + ["AR" if parent else "SR", dest, target, number]
+        return request("rows", dict(p=2, s=sub, d=domain, fields=fields), status)
+
+    def graph():
+        return {n["code"]: n for n in request("trace?p=2")}
+
+    book = request("export", {"mode": "template", "d": "功能领域"})
+    sheet = book.active
+    assert "DevBench" not in sheet.data_validations.dataValidation[1].formula1
+    sheet.append(["A", "F1", "A1"] + [""]*9 + ["AR", "软件领域", "B", "S1", "跨系统"])
+    sheet.append(["A", "", "F1"] + [""]*9 + ["SR"])
+    sheet.append(["A", "F1", "A2"] + [""]*9 + ["AR", "不涉及"])
+    sheet.append(["A", "F1", "A3"] + [""]*9 + ["AR", "DevBench", "A", "D1"])
+    data = io.BytesIO()
+    book.save(data)
+    report = request("import?" + urlencode(dict(p=2,d="功能领域")), data.getvalue())
+    assert report["count"] == 3 and len(report["errors"]) == 1
+    assert report["warnings"] == ["第 2 行已导入，待关联：目标 SR 未找到"]
+    assert request("trace?p=1") == []
+    add("软件领域", 2, "S1")
+    add("软件领域", 2, "SA1", "S1", "DevBench", "A", "D1")
+    add("DevBench", 1, "D1")
+    add("软件领域", 2, "SA2", "S1", "功能领域", "A", "F1", 400)
+    add("功能领域", 1, "A4", "F1", "软件领域,运控领域", "B", "S1", 400)
+    add("功能领域", 1, "A4", "F1", "软件领域", "B", "S1,S2", 400)
+    add("功能领域", 1, "A4", "F1", "软件领域", "未知", "S1", 400)
+    g = graph()
+    assert all(not n["issues"] for n in g.values())
+    assert g["F1"]["children"] == [g["A1"]["id"], g["A2"]["id"]]
+    for start, end in [("A1","S1"), ("S1","SA1"), ("SA1","D1")]:
+        assert g[start]["children"] == [g[end]["id"]]
+    link = g["A1"]["id"]
+    request(f"rows/{link}?p=1", None, 404)
+    request("config", dict(table="subsystems", id=2, name="B2"))
+    assert request(f"rows/{link}?p=2")["fields"][15] == "B2"
+    assert not graph()["A1"]["issues"]
+    exported = request("export",dict(p=2,d="功能领域",mode="selected",ids=[link]))
+    assert [c.value for c in exported.active[2]][12:] == ["AR","软件领域","B2","S1","跨系统"]
+    add("软件领域", 2, "S1")
+    assert graph()["A1"]["issues"] == ["目标 SR 重号"] and not graph()["A1"]["children"]
+    print("PASS: SR/AR, trace, rename, cross-subsystem, isolation, ambiguous matches, 17 columns")
     request("password", {"old": auth["password"], "password": "new-temporary-only"})
     assert not request("meta")["admin"]
     request("login", auth, 401)

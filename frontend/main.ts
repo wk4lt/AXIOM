@@ -45,10 +45,42 @@ const app = createApp({
       auth = ref<any>({}),
       input = ref(),
       loading = ref(false);
-    // Keep the legacy Excel/API index for 领域 without exposing it in the form.
-    const formIndices = computed(() =>
-      m.headers.slice(1).map((_: string, i: number) => i).filter((i: number) => i !== 4),
-    );
+    const formIndices = computed(() => (m.order || []).map((i: number) => i-1));
+    const tracing = ref(false), nodes = ref<any[]>([]), rootId = ref<number>();
+    const graph = computed(() => new Map(nodes.value.map(n => [n.id,n])));
+    const roots = computed(() => {
+      const linked = new Set(nodes.value.flatMap(n => n.children));
+      return nodes.value.filter(n => !linked.has(n.id));
+    });
+    const focus = computed(() => rootId.value ? [graph.value.get(rootId.value)].filter(Boolean) : roots.value);
+    const destinations = computed(() => m.targets?.[edit.value.d] || []);
+    const linkedSR = computed(() => nodes.value.filter(n => n.kind==="SR" &&
+      n.d===edit.value.fields[14] && n.sub===edit.value.fields[15]));
+    const upstreamSR = computed(() => nodes.value.filter(n => n.kind==="SR" && n.d===edit.value.d));
+    function changeType(kind:string) {
+      const a = edit.value.fields;
+      a[14] = kind==="AR" ? "不涉及" : "";
+      a[15] = a[16] = "";
+      if (kind==="SR") a[0] = "";
+    }
+    async function refreshGraph() {
+      const p = f.p;
+      if (!p) return;
+      const result = await api("trace?p="+p);
+      if (p !== f.p) return;
+      nodes.value = result;
+      if (!graph.value.has(rootId.value)) rootId.value = undefined;
+    }
+    async function showGraph() {
+      tracing.value = true;
+      rootId.value = undefined;
+      await refreshGraph();
+    }
+    async function editNode(id:number) {
+      const p = f.p;
+      const row = await api("rows/"+id+"?p="+p);
+      if (f.p===p) open("edit", row);
+    }
     const manual = ref<Record<string, number>>({});
     const widthKey = "axiom:requirement-widths:v1";
     try {
@@ -137,6 +169,9 @@ const app = createApp({
       }
     }
     function reset() {
+      nodes.value = [];
+      rootId.value = undefined;
+      if (tracing.value) refreshGraph().catch(show);
       Object.assign(f, { page: 1, s: 0, pi: "", keyword: "" });
       checked.value = [];
       table.value?.clearSelection();
@@ -152,6 +187,7 @@ const app = createApp({
       if (prior !== f.p) return reset();
       ids.value = subs.value.map((a) => a.id);
       if (f.s && !ids.value.includes(f.s)) f.s = 0;
+      if (tracing.value) await refreshGraph();
       await load();
     }
     onMounted(meta);
@@ -175,7 +211,9 @@ const app = createApp({
           return ElMessage.warning("请先由管理员为项目关联子系统");
         edit.value = row
           ? JSON.parse(JSON.stringify(row))
-          : { p: f.p, d: f.d, s: f.s || undefined, fields: Array(13).fill("") };
+          : { p: f.p, d: f.d, s: f.s || undefined, fields: Array(17).fill("") };
+        if (!row) edit.value.fields[13] = "SR";
+        if (!tracing.value) refreshGraph().catch(show);
       }
       panel.value = k;
     }
@@ -319,12 +357,31 @@ const app = createApp({
       configure,
       download,
       pick,
-      widths, manual, resize, formIndices,
+      widths, manual, resize, formIndices, tracing, nodes, graph, focus, rootId,
+      showGraph, editNode, destinations, changeType, linkedSR, upstreamSR,
     };
   },
 });
 function show(e) {
   ElMessage.error(typeof e.message === "string" ? e.message : "操作失败");
 }
+app.component("TraceNode", {
+  name: "TraceNode",
+  props: ["node", "graph", "onEditNode"],
+  template: `
+    <div class="branch">
+      <button class="trace-card" :class="[node.kind,{unresolved:node.issues.length}]" @click="onEditNode(node.id)">
+        <small>{{node.d}} · {{node.sub}}</small>
+        <strong><b>{{node.kind}}</b>{{node.code}}</strong>
+        <span>{{node.title}}</span>
+        <em v-if="node.issues.length">{{node.issues.join(' · ')}}</em>
+        <small v-if="node.number && !node.children.length">{{node.dest}} · {{node.targetSub}} · {{node.number}}</small>
+        <small v-if="node.kind==='AR' && !node.parent">上游 {{node.upstream}}</small>
+      </button>
+      <div v-if="node.children.length" class="branches" :class="{cross:node.kind==='AR'}">
+        <trace-node v-for="id in node.children" :key="id" :node="graph.get(id)" :graph="graph" :on-edit-node="onEditNode" />
+      </div>
+    </div>`
+});
 app.config.errorHandler = show;
 app.use(ElementPlus, { locale: zhCn }).mount("#app");

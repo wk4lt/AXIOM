@@ -63,11 +63,12 @@
     <nav>
       <button
         v-for="d in m.domains"
-        :class="{chosen:f.d===d}"
-        @click="f.d=d;reset()"
+        :class="{chosen:!tracing && f.d===d}"
+        @click="tracing=false;f.d=d;reset()"
       >
         {{d}}
       </button>
+      <button :class="{chosen:tracing}" @click="showGraph">需求关联</button>
     </nav>
     <el-empty
       v-if="!project"
@@ -76,6 +77,21 @@
         >{{m.admin?'系统设置':'管理员登录'}}</el-button
       ></el-empty
     >
+    <template v-else-if="tracing">
+      <div class="tools">
+        <h3>需求追溯图</h3>
+        <span class="legend">域内分解</span><span class="legend cross">跨域对应</span>
+        <el-select v-model="rootId" filterable clearable placeholder="全部需求 · 搜索编号或标题" style="width:310px">
+          <el-option v-for="n in nodes" :key="n.id" :value="n.id" :label="[n.code,n.title,n.d,n.sub].join(' · ')" />
+        </el-select>
+        <el-button @click="showGraph">显示全部</el-button>
+      </div>
+      <div class="canvas" v-if="nodes.length">
+        <trace-node v-for="n in focus" :key="n.id" :node="n" :graph="graph" :on-edit-node="editNode"/>
+      </div>
+      <el-empty v-else description="请在领域页签中录入 SR 或 AR，或为已有需求补充类型" />
+      <footer>共 {{nodes.length}} 条已分类需求 · {{nodes.filter(n=>n.issues.length).length}} 条待关联 · 点击卡片编辑需求或维护关联</footer>
+    </template>
     <template v-else>
       <div class="tools">
         <el-select v-model="f.s" style="width: 150px"
@@ -143,7 +159,7 @@
           show-overflow-tooltip
         />
         <el-table-column
-          v-for="i in [0,1,2,3,6,8,7,9,10,11,12,5]"
+          v-for="i in formIndices"
           :key="i"
           :label="m.headers[i+1]"
           :width="widths[m.headers[i+1]]"
@@ -268,7 +284,7 @@
   destroy-on-close
   align-center
   :width="panel==='edit'?'790px':panel==='import'?'580px':'440px'"
-  :title="panel==='edit'?(edit.id?'编辑':'新建')+f.d+'需求':panel==='login'?'管理员登录':panel==='password'?'修改管理员密码':'批量导入'+f.d+'需求'"
+  :title="panel==='edit'?(edit.id?'编辑':'新建')+edit.d+'需求':panel==='login'?'管理员登录':panel==='password'?'修改管理员密码':'批量导入'+f.d+'需求'"
 >
   <template v-if="panel==='edit'">
     <div class="hint line">
@@ -280,15 +296,43 @@
         ><el-option v-for="a in subs" :key="a.id" :label="a.name" :value="a.id"
       /></el-select>
     </div>
-    <div class="grid">
-      <label
-        v-for="i in formIndices"
-        :key="i"
+    <div class="grid editor">
+      <label>需求类型
+        <el-select v-model="edit.fields[13]" @change="changeType" placeholder="未分类">
+          <el-option value="SR"/><el-option value="AR"/>
+        </el-select>
+      </label>
+      <label>需求编号<el-input v-model="edit.fields[1]" placeholder="请输入编号"/></label>
+      <label v-if="edit.fields[13]!=='SR'">协同上游需求
+        <el-select v-model="edit.fields[0]" filterable allow-create default-first-option clearable placeholder="选择或输入本领域 SR 编号">
+          <el-option v-for="n in upstreamSR" :key="n.id" :value="n.code">{{n.code}} · {{n.sub}} · {{n.title}}</el-option>
+        </el-select>
+      </label>
+      <template v-if="edit.fields[13]==='AR'">
+        <label>目标领域
+          <el-select v-model="edit.fields[14]" @change="edit.fields[15]=edit.fields[16]=''">
+            <el-option value="不涉及"/><el-option v-for="d in destinations" :key="d" :value="d"/>
+          </el-select>
+        </label>
+        <template v-if="destinations.includes(edit.fields[14])">
+          <label>目标子系统
+            <el-select v-model="edit.fields[15]" filterable @change="edit.fields[16]=''">
+              <el-option v-for="a in subs" :key="a.id" :value="a.name"/>
+            </el-select>
+          </label>
+          <label>目标SR编号
+            <el-select v-model="edit.fields[16]" :disabled="!edit.fields[15]" filterable allow-create default-first-option placeholder="选择或输入目标 SR 编号">
+              <el-option v-for="n in linkedSR" :key="n.id" :value="n.code">{{n.code}} · {{n.title}}</el-option>
+            </el-select>
+          </label>
+        </template>
+        <small class="wide" v-if="edit.fields[0] && upstreamSR.filter(n=>n.code===edit.fields[0]).length!==1">上游 SR 未找到或重号，保存后将显示为待关联。</small>
+        <small class="wide" v-if="edit.fields[16] && linkedSR.filter(n=>n.code===edit.fields[16]).length!==1">目标 SR 未找到或重号，保存后将显示为待关联。</small>
+      </template>
+      <label v-for="i in formIndices.filter(i=>i>=2 && i<=12)" :key="i"
         :class="{wide:[2,3,5,10,11,12].includes(i)}"
-        >{{m.headers[i+1]}}<el-input
-          v-model="edit.fields[i]"
-          :type="[5,11,12].includes(i)?'textarea':'text'"
-          placeholder="请输入"
+        >{{m.headers[i+1]}}<el-input v-model="edit.fields[i]"
+          :type="[5,11,12].includes(i)?'textarea':'text'" placeholder="请输入"
       /></label>
     </div>
   </template>
@@ -327,9 +371,9 @@
     </button>
     <template v-if="report"
       ><h3>已新增 {{report.count}} 条，失败 {{report.errors.length}} 条</h3>
-      <p v-for="e in report.errors">{{e}}</p></template
+      <p v-for="w in report.warnings">{{w}}</p><p v-for="e in report.errors">{{e}}</p></template
     >
-    <p>读取首个工作表，共 13 列。第一列填写子系统名称，可包含多个子系统。</p>
+    <p>读取首个工作表，共 17 列。第一列填写子系统名称，可包含多个子系统。</p>
     <el-alert
       title="每行都会新增。重复上传会产生重复记录。"
       type="warning"

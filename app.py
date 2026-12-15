@@ -6,6 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse
 from sqlalchemy import create_engine, event
 from sqlalchemy.exc import IntegrityError
+from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
@@ -43,10 +44,20 @@ with engine.begin() as c:
     )
 
 domains = ["功能领域", "软件领域", "运控领域", "底软领域", "TestBench", "DevBench"]
-headers = "子系统 父需求编号 需求编号 标题 PI 领域 变更说明 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果".split()
-# The API keeps the legacy field position so existing database rows stay intact.
-excel_indices = [i for i, name in enumerate(headers) if name != "领域"]
+# Preserve the first 13 stored fields, including the retired domain slot.
+headers = "子系统 协同上游需求 需求编号 标题 PI 领域 变更说明 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 目标领域 目标子系统 目标SR编号".split()
+excel_indices = [0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 6]
 excel_headers = [headers[i] for i in excel_indices]
+targets = {
+    "功能领域": ["软件领域", "运控领域", "底软领域", "TestBench"],
+    "软件领域": ["运控领域", "底软领域", "TestBench", "DevBench"],
+}
+
+
+def unpack(raw):
+    fields = json.loads(raw)
+    return fields + [""] * (17 - len(fields))
+
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 sessions = {}
@@ -167,7 +178,7 @@ def meta(r: Request):
             ]
             for t in ["projects", "subsystems", "links"]
         }
-    return dict(**tables, domains=domains, headers=headers, admin=admin(r))
+    return dict(**tables, domains=domains, headers=headers, order=excel_indices[1:], targets=targets, admin=admin(r))
 
 
 @app.post("/api/config", dependencies=[Depends(require)])
@@ -196,6 +207,11 @@ def config(x: dict):
                     "名称应为 1 至 80 个字符",
                 )
                 if ident:
+                    if table == "subsystems":
+                        q("BEGIN IMMEDIATE")
+                        q("""UPDATE requirements SET fields=json_set(fields,'$[15]',?),rev=rev+1
+                             WHERE json_extract(fields,'$[15]')=(SELECT name FROM subsystems WHERE id=?)""",
+                          (name, ident))
                     q("UPDATE " + table + " SET name=? WHERE id=?", (name, ident))
                 else:
                     return q(
@@ -207,7 +223,7 @@ def config(x: dict):
 def encode(fields):
     check(
         isinstance(fields, list)
-        and len(fields) == 13
+        and len(fields) in (13, 17)
         and all(
             isinstance(v, str)
             and len(v) <= 32767
@@ -220,11 +236,93 @@ def encode(fields):
     return json.dumps(fields, ensure_ascii=False)
 
 
+def validate(fields, domain, names):
+    raw = encode(fields)
+    check(len(fields) == 17, "请刷新页面后使用新版表单")
+    if not any(fields[13:]):
+        return raw  # Keep legacy text unchanged until a type is assigned.
+    for i in (0, 1, 13, 14, 15, 16):
+        fields[i] = fields[i].strip()
+    kind, dest, sub, number = fields[13:]
+    check(kind in ("SR", "AR") and fields[1], "请填写需求类型和需求编号")
+    if kind == "SR":
+        check(not any(c in fields[1] for c in ",，;；、\n\r"), "请填写一个 SR 编号")
+        check(not fields[0] and not any(fields[14:]), "SR 的协同上游需求和目标信息应留空")
+    else:
+        check(fields[0], "AR 需填写协同上游需求（本领域 SR 编号）")
+        check(not any(c in fields[0] for c in ",，;；、\n\r"), "协同上游需求只能填写一个 SR 编号")
+        if dest in ("", "不涉及"):
+            check(not sub and not number, "不涉及跨域时请清空目标子系统和目标SR编号")
+            fields[14] = "不涉及"
+        else:
+            check(dest in targets.get(domain, []), "目标领域不允许或选择了多个领域")
+            check(sub in names, "请选择当前项目中的目标子系统")
+            check(number and not any(c in number for c in ",，;；、\n\r"), "请填写一个目标SR编号")
+    return encode(fields)
+
+
+def project_names(c, p):
+    return {a.name: a.id for a in c.exec_driver_sql(
+        "SELECT id,name FROM subsystems JOIN links ON s=id WHERE p=?", (p,)
+    )}
+
+
+def trace_rows(c, p):
+    # Resolve against the entire project, independent of list filters and import order.
+    nodes, local, by_domain = {}, {}, {}
+    sql = """SELECT r.id,r.s,r.d,t.name, json_extract(fields,'$[0]'),
+        json_extract(fields,'$[1]'),json_extract(fields,'$[2]'),
+        json_extract(fields,'$[13]'),json_extract(fields,'$[14]'),
+        json_extract(fields,'$[15]'),json_extract(fields,'$[16]')
+        FROM requirements r JOIN subsystems t ON t.id=r.s
+        WHERE r.p=? AND json_extract(fields,'$[13]') IN ('SR','AR') ORDER BY r.id"""
+    for ident, sid, d, sub, upstream, code, title, kind, dest, target_sub, number in c.exec_driver_sql(sql, (p,)):
+        nodes[ident] = dict(id=ident, s=sid, d=d, sub=sub, code=code, title=title,
+                            kind=kind, upstream=upstream, dest=dest, targetSub=target_sub,
+                            number=number, issues=[], children=[])
+        if kind == "SR":
+            local.setdefault((d, sub, code), []).append(ident)
+            by_domain.setdefault((d, code), []).append(ident)
+    for a in nodes.values():
+        if a["kind"] != "AR":
+            continue
+        def resolve(matches, label):
+            if len(matches) == 1:
+                return matches[0]
+            a["issues"].append(label + (" 重号" if matches else " 未找到"))
+        parent = resolve(by_domain.get((a["d"], a["upstream"]), []), "上游 SR")
+        if parent:
+            nodes[parent]["children"].append(a["id"])
+            a["parent"] = parent
+        if a["number"]:
+            key = (a["dest"], a["targetSub"], a["number"])
+            target = resolve(local.get(key, []), "目标 SR")
+            if target:
+                a["children"].append(target)
+    return list(nodes.values())
+
+
+@app.get("/api/trace")
+def trace(p: int):
+    with engine.connect() as c:
+        return trace_rows(c, p)
+
+
+@app.get("/api/rows/{ident}")
+def detail(ident: int, p: int):
+    with engine.connect() as c:
+        row = c.exec_driver_sql("SELECT * FROM requirements WHERE p=? AND id=?", (p, ident)).mappings().first()
+        check(row, "需求已删除，请刷新", 404)
+        return {**row, "fields": unpack(row["fields"])}
+
+
 @app.post("/api/rows")
 def save(x: dict):
     check(x.get("d") in domains)
-    args = (x.get("s"), encode(x.get("fields")), x.get("p"), x["d"])
     with engine.begin() as c:
+        c.exec_driver_sql("BEGIN IMMEDIATE")
+        fields = validate(x.get("fields"), x["d"], project_names(c, x.get("p")))
+        args = (x.get("s"), fields, x.get("p"), x["d"])
         if x.get("id"):
             result = c.exec_driver_sql(
                 "UPDATE requirements SET s=?,fields=?,rev=rev+1 WHERE p=? AND d=? AND id=? AND rev=?",
@@ -275,7 +373,7 @@ def query(p, d, s=0, keyword="", pi="", ids=None, page=0, size=20):
             args.extend([size, (page - 1) * size])
         rows = [dict(a) for a in c.exec_driver_sql(sql, tuple(args)).mappings()]
         for a in rows:
-            a["fields"] = json.loads(a["fields"])
+            a["fields"] = unpack(a["fields"])
         pis = [
             a[0]
             for a in c.exec_driver_sql(
@@ -309,6 +407,11 @@ def export(x: dict):
     ws = wb.active
     ws.title = "需求"
     ws.append(excel_headers)
+    for col, options in [("M", ["SR", "AR"]), ("N", targets.get(x.get("d"), []) + ["不涉及"])]:
+        rule = DataValidation(type="list", formula1='"' + ",".join(options) + '"',
+                              allow_blank=True, showErrorMessage=True, error="请从下拉列表中单选")
+        ws.add_data_validation(rule)
+        rule.add(f"{col}2:{col}5001")
     if mode != "template":
         if mode == "selected":
             check(x.get("ids"), "请勾选记录")
@@ -328,7 +431,7 @@ def export(x: dict):
                 cell = ws.cell(rownum, colidx)
                 cell.data_type = "s"
                 cell.alignment = Alignment(wrap_text=True, vertical="center")
-    for i, w in enumerate([20, 20, 20, 38, 14, 48, 12, 24, 18, 24, 18, 40, 40], 1):
+    for i, w in enumerate([20, 20, 20, 38, 14, 12, 24, 18, 24, 18, 40, 40, 14, 18, 20, 22, 48], 1):
         col = ws.column_dimensions[get_column_letter(i)]
         col.width = w
         col.number_format = "@"
@@ -367,15 +470,13 @@ def ingest(
         ws.reset_dimensions()
         rows = ws.iter_rows(max_col=len(excel_headers) + 1, max_row=5002)
         head = [v.value for v in next(rows)]
-        check("领域" not in head, "请删除旧表中的「领域」整列后再导入，或下载新版 13 列模板")
-        check(head == excel_headers + [None], "表头与模板不一致，请按模板的 13 列顺序填写")
+        check("领域" not in head, "旧表包含「领域」，请下载新版 17 列模板")
+        check(head == excel_headers + [None], "表头与模板不一致，请按模板的 17 列顺序填写")
         with engine.begin() as c:
-            names = {
-                a.name: a.id
-                for a in c.exec_driver_sql(
-                    "SELECT id,name FROM subsystems JOIN links ON s=id WHERE p=?", (p,)
-                )
-            }
+            c.exec_driver_sql("BEGIN IMMEDIATE")
+            names = project_names(c, p)
+            lines = []
+            warnings = []
             for n, cells in enumerate(rows, 2):
                 check(n <= 5001, "每次最多 5000 行，请拆分文件")
                 if all(a.value is None for a in cells):
@@ -386,19 +487,27 @@ def ingest(
                         "请将公式或错误单元格转换为值",
                     )
                     vals = ["" if a.value is None else str(a.value) for a in cells]
-                    check(not vals[-1], "超出 13 列")
+                    check(not vals[-1], "超出 17 列")
                     name = vals[0].strip()
                     check(name in names, "子系统为空或未关联到当前项目")
                     fields = [""] * (len(headers) - 1)
                     for index, value in zip(excel_indices[1:], vals[1:-1]):
                         fields[index - 1] = value
-                    valid.append((p, names[name], d, encode(fields)))
+                    valid.append((p, names[name], d, validate(fields, d, names)))
+                    lines.append(n)
                 except HTTPException as e:
                     errors.append(f"第 {n} 行：{e.detail}")
             if valid:
-                c.exec_driver_sql(
-                    "INSERT INTO requirements(p,s,d,fields) VALUES(?,?,?,?)", valid
-                )
+                imported = {}
+                for line, args in zip(lines, valid):
+                    ident = c.exec_driver_sql(
+                        "INSERT INTO requirements(p,s,d,fields) VALUES(?,?,?,?)", args
+                    ).lastrowid
+                    imported[ident] = line
+                for node in trace_rows(c, p):
+                    if node["id"] in imported and node["issues"]:
+                        line = imported[node["id"]]
+                        warnings.append(f"第 {line} 行已导入，待关联：" + "、".join(node["issues"]))
         wb.close()
     except (HTTPException, IntegrityError):
         raise
@@ -407,7 +516,7 @@ def ingest(
 
         logging.exception("Import failed")
         raise HTTPException(400, "导入已回滚，请检查工作簿格式和数据库状态") from e
-    return {"count": len(valid), "errors": errors}
+    return {"count": len(valid), "errors": errors, "warnings": warnings}
 
 
 app.mount("/", StaticFiles(directory=root / "static", html=True))
