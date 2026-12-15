@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "vite build --outDir ../static --emptyOutDir"
+  },
+  "dependencies": {
+    "element-plus": "^2.14.9",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6",
+    "vue": "^3.5.47"
+  }
+}

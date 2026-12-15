@@ -1,0 +1,131 @@
+"""Run via bash test.sh. Uses a disposable directory and loopback port."""
+
+import os, sys, tempfile, subprocess, json, socket, time, http.client, io
+from urllib.parse import urlencode
+from openpyxl import load_workbook
+
+tmp = tempfile.TemporaryDirectory()
+os.environ["RD_DATA"] = tmp.name
+import app
+
+app.setpass("temporary-only-test")
+with socket.socket() as s:
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+proc = subprocess.Popen(
+    [
+        sys.executable,
+        "-m",
+        "uvicorn",
+        "app:app",
+        "--port",
+        str(port),
+        "--log-level",
+        "warning",
+    ]
+)
+cookie = ""
+
+
+def request(url, x=None, status=200, method=None):
+    global cookie
+    client = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    h = {
+        "X-RD": "1",
+        "Cookie": cookie,
+        "Content-Type": "application/octet-stream"
+        if isinstance(x, bytes)
+        else "application/json",
+    }
+    body = x if isinstance(x, bytes) or x is None else json.dumps(x)
+    client.request(method or ("POST" if body else "GET"), "/api/" + url, body, h)
+    r = client.getresponse()
+    data = r.read()
+    assert r.status == status, (url, r.status, data[:200])
+    if r.getheader("set-cookie"):
+        cookie = r.getheader("set-cookie").split(";")[0]
+    client.close()
+    return load_workbook(io.BytesIO(data)) if url == "export" else json.loads(data)
+
+
+try:
+    for _ in range(80):
+        try:
+            info = request("meta")
+            break
+        except OSError:
+            time.sleep(0.1)
+    assert not info["admin"]
+    request("config", {"table": "projects", "name": "A"}, 403)
+    auth = {"name": "admin", "password": "temporary-only-test"}
+    request("login", auth)
+    assert request("meta")["admin"]
+    for t in ("projects", "subsystems"):
+        for name in ("A", "B"):
+            request("config", dict(table=t, name=name))
+    for p in (1, 2):
+        request("config", dict(table="links", id=p, ids=[1, 2]))
+    request("logout", {})
+    scope = dict(p=1, d="软件")
+
+    def rows(**kw):
+        return request("rows?" + urlencode({**scope, **kw}))
+
+    wb = request("export", dict(mode="template"))
+    ws = wb.active
+    assert [a.value for a in ws[1]] == app.headers
+    for sub in ["A", "B", "未知"]:
+        ws.append(
+            [
+                sub,
+                "001",
+                "00012",
+                "测试",
+                "PI1",
+                "运控领域",
+                "多行\n文字",
+                "高",
+                "3.5",
+                "李",
+                "X",
+                "V1",
+                "test",
+                "通过",
+            ]
+        )
+    buf = io.BytesIO()
+    wb.save(buf)
+    for _ in range(2):
+        report = request("import?" + urlencode(scope), buf.getvalue())
+        assert report["count"] == 2 and len(report["errors"]) == 1
+    assert rows()["total"] == 4 and rows(s=1)["total"] == 2 and rows(p=2)["total"] == 0
+    for d in info["domains"][1:]:
+        assert rows(d=d)["total"] == 0
+    row = rows()["rows"][0]
+    row["fields"][2] = "=1+2"
+    request("rows", row)
+    request("rows", row, 409)
+    assert rows(keyword="=1")["total"] == 1 and rows(pi="PI1")["total"] == 4
+    for mode, n in [("selected", 1), ("filter", 2), ("all", 4)]:
+        w = request("export", dict(**scope, mode=mode, ids=[row["id"]], s=1))
+        assert w.active.max_row == n + 1 and w.active["C2"].value == "00012"
+        if mode == "selected":
+            assert w.active["D2"].data_type == "s"
+    url = f"rows/{row['id']}?rev=2"
+    request(url, None, 403, "DELETE")
+    request("login", auth)
+    request("config", dict(table="links", id=1, ids=[]), 409)
+    request("config", dict(table="projects", id=1, delete=True), 409)
+    request("config", dict(table="subsystems", id=1, delete=True), 409)
+    request(url, None, 200, "DELETE")
+    assert rows()["total"] == 3
+    request("password", {"old": auth["password"], "password": "new-temporary-only"})
+    assert not request("meta")["admin"]
+    request("login", auth, 401)
+    print(
+        "PASS: scope, permissions, links, Excel, duplicate IDs, conflicts, delete, password"
+    )
+finally:
+    proc.terminate()
+    proc.wait()
+    tmp.cleanup()

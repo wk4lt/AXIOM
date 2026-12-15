@@ -1,0 +1,373 @@
+<aside>
+  <h1>
+    <svg viewBox="0 0 36 36" width="35" fill="white">
+      <path d="M2 10L18 1 34 10 27 14 18 9 9 14V30L2 26Z" />
+      <path d="M13 16L19 19 34 11V26L18 35 13 32Z" fill="#badbff" /></svg
+    >AXIOM
+  </h1>
+  <button :class="{active:!settings}" @click="settings=false;meta()">
+    <span>▤</span>需求管理
+  </button>
+  <button
+    v-if="m.admin"
+    :class="{active:settings}"
+    @click="settings=true;meta()"
+  >
+    <span>⚙</span>系统设置
+  </button>
+</aside>
+<main>
+  <header>
+    <el-button plain type="primary" v-if="!m.admin" @click="open('login')"
+      ><svg
+        width="17"
+        height="17"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        viewBox="0 0 20 20"
+      >
+        <circle cx="10" cy="6" r="4" />
+        <path d="M3 19v-2a7 5 0 0114 0v2" /></svg
+      >　管理员登录</el-button
+    >
+    <el-dropdown
+      v-else
+      @command="v=>v==='logout'?submit('logout'):open('password')"
+      ><el-button plain type="primary">管理员　⌄</el-button
+      ><template #dropdown
+        ><el-dropdown-menu
+          ><el-dropdown-item command="password">修改密码</el-dropdown-item
+          ><el-dropdown-item command="logout"
+            >退出登录</el-dropdown-item
+          ></el-dropdown-menu
+        ></template
+      ></el-dropdown
+    >
+  </header>
+  <section v-if="!settings">
+    <div class="line">
+      <h2>需求管理</h2>
+      <el-select
+        v-model="f.p"
+        style="width: 195px"
+        @change="reset"
+        v-if="project"
+        ><el-option
+          v-for="a in m.projects"
+          :key="a.id"
+          :label="a.name"
+          :value="a.id"
+      /></el-select>
+    </div>
+    <nav>
+      <button
+        v-for="d in m.domains"
+        :class="{chosen:f.d===d}"
+        @click="f.d=d;reset()"
+      >
+        {{d}}
+      </button>
+    </nav>
+    <el-empty
+      v-if="!project"
+      description="暂无项目，请管理员登录后在系统设置中新建项目并关联子系统"
+      ><el-button type="primary" @click="m.admin?settings=true:open('login')"
+        >{{m.admin?'系统设置':'管理员登录'}}</el-button
+      ></el-empty
+    >
+    <template v-else>
+      <div class="tools">
+        <el-select v-model="f.s" style="width: 150px"
+          ><el-option label="全部子系统" :value="0" /><el-option
+            v-for="a in subs"
+            :key="a.id"
+            :label="a.name"
+            :value="a.id"
+        /></el-select>
+        <el-select
+          v-model="f.pi"
+          placeholder="全部 PI"
+          style="width: 115px"
+          filterable
+          ><el-option label="全部 PI" value="" /><el-option
+            v-for="v in pis"
+            :key="v"
+            :value="v"
+        /></el-select>
+        <el-input
+          v-model="f.keyword"
+          clearable
+          placeholder="搜索需求编号或标题"
+          style="flex: 1; min-width: 180px"
+        />
+        <el-button type="primary" plain @click="download('template')"
+          >↓ 下载模板</el-button
+        >
+        <el-button type="primary" plain @click="open('import')"
+          >↑ 导入 Excel</el-button
+        >
+        <el-dropdown @command="download"
+          ><el-button type="primary" plain>↓ 导出 Excel　⌄</el-button
+          ><template #dropdown
+            ><el-dropdown-menu
+              ><el-dropdown-item command="all"
+                >当前项目及页签全部需求</el-dropdown-item
+              ><el-dropdown-item command="filter">当前筛选结果</el-dropdown-item
+              ><el-dropdown-item command="selected"
+                >已勾选（{{checked.length}}）</el-dropdown-item
+              ></el-dropdown-menu
+            ></template
+          ></el-dropdown
+        >
+        <el-button type="primary" @click="open('edit')">＋ 新建需求</el-button>
+      </div>
+      <el-table
+        ref="table"
+        :data="list"
+        row-key="id"
+        v-loading="loading"
+        @selection-change="a=>checked=a.map(x=>x.id)"
+        height="100%"
+        style="flex: 1; min-height: 270px"
+        scrollbar-always-on
+        empty-text="暂无符合条件的需求"
+      >
+        <el-table-column type="selection" width="45" reserve-selection fixed />
+        <el-table-column
+          prop="sub"
+          label="子系统"
+          width="110"
+          show-overflow-tooltip
+        />
+        <el-table-column
+          v-for="i in [0,1,2,3,4,6,8,5,7,9,10,11,12]"
+          :key="i"
+          :label="m.headers[i+1]"
+          :width="widths[i]"
+          show-overflow-tooltip
+        >
+          <template #default="{row}"
+            ><el-link type="primary" v-if="i===1" @click="open('edit',row)"
+              >{{row.fields[i]||'查看 / 编辑'}}</el-link
+            ><span
+              v-else-if="i===6"
+              class="tag"
+              :class="{'high':row.fields[i]==='高','mid':row.fields[i]==='中','low':row.fields[i]==='低'}"
+              >{{row.fields[i]}}</span
+            ><span v-else>{{row.fields[i]}}</span></template
+          ></el-table-column
+        >
+      </el-table>
+      <footer>
+        <span
+          >共 {{total}} 条 {{checked.length?' · 已选 '+checked.length+' 条':''}}</span
+        ><el-pagination
+          background
+          v-model:current-page="f.page"
+          v-model:page-size="f.size"
+          :page-sizes="[10,20,50,100]"
+          :total="total"
+          layout="sizes,prev,pager,next"
+          @current-change="load"
+        />
+      </footer>
+    </template>
+  </section>
+  <section v-else class="config">
+    <h2>系统设置</h2>
+    <div class="split">
+      <div>
+        <div class="line">
+          <h3>项目列表</h3>
+          <el-button link type="primary" @click="configure('projects')"
+            >＋ 新建项目</el-button
+          >
+        </div>
+        <button
+          v-for="a in m.projects"
+          :class="{selected:f.p===a.id}"
+          @click="f.p=a.id;reset()"
+        >
+          {{a.name}}<b>›</b>
+        </button>
+      </div>
+      <div>
+        <div v-if="project" class="line">
+          <h3>{{project.name}}</h3>
+          <el-button link type="primary" @click="configure('projects',project)"
+            >重命名</el-button
+          ><el-button
+            link
+            type="danger"
+            @click="configure('projects',project,true)"
+            >删除项目</el-button
+          >
+        </div>
+        <p>先维护公共子系统，再勾选当前项目使用的子系统并保存关联。</p>
+        <div class="line">
+          <h3>公共子系统</h3>
+          <el-button type="primary" plain @click="configure('subsystems')"
+            >＋ 新建子系统</el-button
+          >
+        </div>
+        <el-table :data="m.subsystems" empty-text="请先新建公共子系统"
+          ><el-table-column label="用于当前项目" width="150" align="center"
+            ><template #default="{row}"
+              ><el-checkbox
+                v-model="ids"
+                :value="row.id"
+                :disabled="!project"
+                :aria-label="row.name" /></template></el-table-column
+          ><el-table-column label="子系统名称" prop="name" /><el-table-column
+            label="操作"
+            width="170"
+            ><template #default="{row}"
+              ><el-button
+                link
+                type="primary"
+                @click="configure('subsystems',row)"
+                >重命名</el-button
+              ><el-button
+                link
+                type="danger"
+                @click="configure('subsystems',row,true)"
+                >删除</el-button
+              ></template
+            ></el-table-column
+          ></el-table
+        >
+        <p class="hint">
+          重命名公共子系统会同步影响引用它的项目。已有需求的关联不能解除。
+        </p>
+        <footer>
+          <span>已选 {{ids.length}} 个子系统</span>
+          <div>
+            <el-button @click="reset">取消</el-button
+            ><el-button
+              type="primary"
+              :disabled="!project"
+              @click="submit('links')"
+              >保存关联</el-button
+            >
+          </div>
+        </footer>
+      </div>
+    </div>
+  </section>
+</main>
+<el-dialog
+  :model-value="!!panel"
+  @close="panel=''"
+  :close-on-click-modal="false"
+  :close-on-press-escape="!busy"
+  :show-close="!busy"
+  destroy-on-close
+  align-center
+  :width="panel==='edit'?'790px':panel==='import'?'580px':'440px'"
+  :title="panel==='edit'?(edit.id?'编辑':'新建')+f.d+'需求':panel==='login'?'管理员登录':panel==='password'?'修改管理员密码':'批量导入'+f.d+'需求'"
+>
+  <template v-if="panel==='edit'">
+    <div class="hint line">
+      当前项目　{{project?.name}}<span style="margin-left: auto">子系统</span
+      ><el-select
+        v-model="edit.s"
+        style="width: 210px"
+        placeholder="请选择子系统"
+        ><el-option v-for="a in subs" :key="a.id" :label="a.name" :value="a.id"
+      /></el-select>
+    </div>
+    <div class="grid">
+      <label
+        v-for="(h,i) in m.headers.slice(1)"
+        :key="h"
+        :class="{wide:[2,5,10,11,12].includes(i)}"
+        >{{h}}<el-input
+          v-model="edit.fields[i]"
+          :type="[5,11,12].includes(i)?'textarea':'text'"
+          placeholder="请输入"
+      /></label>
+    </div>
+  </template>
+  <template v-else-if="panel==='import'">
+    <div class="hint line">
+      当前项目　{{project?.name}}<span style="margin-left: auto"
+        >当前页签　{{f.d}}</span
+      >
+    </div>
+    <div class="line">
+      Excel 文件<el-button
+        style="margin-left: auto"
+        link
+        type="primary"
+        @click="download('template')"
+        >↓ 下载模板</el-button
+      >
+    </div>
+    <input
+      hidden
+      type="file"
+      accept=".xlsx"
+      ref="input"
+      @change="pick($event.target.files[0])"
+    />
+    <button
+      v-if="!report"
+      class="drop"
+      @click="input.click()"
+      @dragover.prevent
+      @drop.prevent="pick($event.dataTransfer.files[0])"
+    >
+      {{file?.name||'拖拽文件到这里，或点击上传'}}<small
+        >仅支持 .xlsx · 最大 10 MB · 最多 5000 行</small
+      >
+    </button>
+    <template v-if="report"
+      ><h3>已新增 {{report.count}} 条，失败 {{report.errors.length}} 条</h3>
+      <p v-for="e in report.errors">{{e}}</p></template
+    >
+    <p>读取首个工作表，共 14 列。第一列填写子系统名称，可包含多个子系统。</p>
+    <el-alert
+      title="每行都会新增。重复上传会产生重复记录。"
+      type="warning"
+      :closable="false"
+      show-icon
+    />
+  </template>
+  <form v-else @submit.prevent="submit()">
+    <label v-if="panel==='login'"
+      >账号<el-input v-model="auth.name" autocomplete="username" /></label
+    ><label v-else
+      >原密码<el-input v-model="auth.old" type="password" show-password
+    /></label>
+    <label
+      >{{panel==='login'?'密码':'新密码（10 至 128 位）'}}<el-input
+        v-model="auth.password"
+        type="password"
+        placeholder="请输入密码"
+        show-password
+        @keyup.enter="submit()"
+    /></label>
+  </form>
+  <template #footer
+    ><div class="line">
+      <el-button
+        v-if="panel==='edit'&&edit.id&&m.admin"
+        type="danger"
+        link
+        @click="submit('delete')"
+        >删除需求</el-button
+      ><span style="flex: 1"></span
+      ><el-button :disabled="busy" @click="panel=''"
+        >{{report?'关闭':'取消'}}</el-button
+      ><el-button
+        v-if="!report"
+        type="primary"
+        :loading="busy"
+        :disabled="panel==='import'&&!file"
+        @click="submit()"
+        >{{panel==='login'?'登录':panel==='import'?'确认导入':panel==='edit'&&!edit.id?'保存':'保存修改'}}</el-button
+      >
+    </div></template
+  >
+</el-dialog>

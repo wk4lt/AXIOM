@@ -1,0 +1,17 @@
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+/static/
+/runtime/
+/packages/
+/vendor/
+/data/
+/logs/
+/backup/
+/config.env
+*.db*
+*.pem
+*.key
+*.tar.gz
+.env
