@@ -81,16 +81,16 @@
       <div class="tools">
         <h3>需求追溯图</h3>
         <span class="legend">域内分解</span><span class="legend cross">跨域对应</span>
-        <el-select v-model="rootId" filterable clearable placeholder="全部需求 · 搜索编号或标题" style="width:310px">
-          <el-option v-for="n in nodes" :key="n.id" :value="n.id" :label="[n.code,n.title,n.d,n.sub].join(' · ')" />
+        <el-select v-model="rootId" filterable clearable placeholder="SR / AR · 搜索编号或标题" style="width:310px">
+          <el-option v-for="n in traceNodes" :key="n.id" :value="n.id" :label="[n.code,n.title,n.d,n.sub].join(' · ')" />
         </el-select>
         <el-button @click="showGraph">显示全部</el-button>
       </div>
-      <div class="canvas" v-if="nodes.length">
+      <div class="canvas" v-if="traceNodes.length">
         <trace-node v-for="n in focus" :key="n.id" :node="n" :graph="graph" :on-edit-node="editNode"/>
       </div>
-      <el-empty v-else description="请在领域页签中录入 IR、SR 或 AR，或为已有需求补充类型" />
-      <footer>共 {{nodes.length}} 条已分类需求 · {{nodes.filter(n=>n.issues.length).length}} 条待关联 · 点击卡片编辑需求或维护关联</footer>
+      <el-empty v-else description="请在领域页签中录入 SR 或 AR，或为已有需求补充类型" />
+      <footer>共 {{traceNodes.length}} 条 SR / AR 需求 · {{traceNodes.filter(n=>n.issues.length).length}} 条待关联 · 点击卡片编辑需求或维护关联</footer>
     </template>
     <template v-else>
       <div class="tools">
@@ -355,11 +355,11 @@
     <div class="grid editor">
       <label>需求类型
         <el-select v-model="edit.fields[13]" @change="changeType" placeholder="未分类">
-          <el-option value="IR"/><el-option value="SR"/><el-option value="AR"/>
+          <el-option v-if="!tracing" value="IR"/><el-option value="SR"/><el-option value="AR"/>
         </el-select>
       </label>
       <label>需求编号<el-input v-model="edit.fields[1]" placeholder="请输入编号"/></label>
-      <label v-if="parentKind">父需求编号
+      <label v-if="showParent">父需求编号
         <el-select v-model="edit.fields[17]" filterable allow-create default-first-option clearable :value-on-clear="''"
           :placeholder="'选择或输入本领域父 '+parentKind+' 编号'">
           <el-option v-for="n in parents" :key="n.id" :value="n.code">{{n.code}} · {{n.sub}} · {{n.title}}</el-option>
@@ -368,7 +368,7 @@
       <label>协同上游需求
         <el-input v-model="edit.fields[0]" placeholder="选填，不参与树形分组"/>
       </label>
-      <small class="wide" v-if="edit.fields[17] && parents.filter(n=>n.code===edit.fields[17]).length!==1">父需求 {{parentKind}} 未找到或重号，保存后将单独显示。</small>
+      <small class="wide" v-if="showParent && edit.fields[17] && parents.filter(n=>n.code===edit.fields[17]).length!==1">父需求 {{parentKind}} 未找到或重号，保存后将单独显示。</small>
       <sr-picker v-if="edit.fields[13]==='AR' && destinations.length" class="wide"
         :selected="selectedSR" :options="candidates" :domains="destinations" :systems="subs" @pick="pickSR"/>
       <label v-for="i in formIndices.filter(i=>i>=2 && i<=12)" :key="i"

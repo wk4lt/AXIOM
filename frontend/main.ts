@@ -48,10 +48,17 @@ const app = createApp({
       loading = ref(false);
     const formIndices = computed(() => (m.order || []).map((i: number) => i-1));
     const tracing = ref(false), nodes = ref<any[]>([]), rootId = ref<number>();
-    const graph = computed(() => new Map(nodes.value.map(n => [n.id,n])));
+    // IR is only a grouping level in domain lists. Drop its edges before
+    // finding trace roots, but keep incoming AR → SR links and the saved parent.
+    const traceNodes = computed(() => nodes.value
+      .filter(n => n.kind === "SR" || n.kind === "AR")
+      .map(n => n.kind === "SR"
+        ? { ...n, parent: undefined, parentCode: "", issues: n.issues.filter((v:string) => !v.startsWith("父需求 IR")) }
+        : n));
+    const graph = computed(() => new Map(traceNodes.value.map(n => [n.id,n])));
     const roots = computed(() => {
-      const linked = new Set(nodes.value.flatMap(n => n.children));
-      return nodes.value.filter(n => !linked.has(n.id));
+      const linked = new Set(traceNodes.value.flatMap(n => n.children));
+      return traceNodes.value.filter(n => !linked.has(n.id));
     });
     const focus = computed(() => rootId.value ? [graph.value.get(rootId.value)].filter(Boolean) : roots.value);
     const destinations = computed(() => m.targets?.[edit.value.d] || []);
@@ -82,6 +89,7 @@ const app = createApp({
         pairs.map(p => p[2]).join("\n"));
     }
     const parentKind = computed(() => ({SR:"IR", AR:"SR"} as Record<string,string>)[edit.value.fields[13]]);
+    const showParent = computed(() => !!parentKind.value && (!tracing.value || parentKind.value === "SR"));
     const parents = computed(() => nodes.value.filter(n => n.kind===parentKind.value && n.d===edit.value.d));
     function changeType(kind:string) {
       const a = edit.value.fields;
@@ -396,8 +404,8 @@ const app = createApp({
       configure,
       download,
       pick,
-      widths, manual, resize, formIndices, tracing, nodes, graph, focus, rootId,
-      candidates, selectedSR, pickSR, showGraph, editNode, destinations, changeType, parentKind, parents,
+      widths, manual, resize, formIndices, tracing, traceNodes, graph, focus, rootId,
+      candidates, selectedSR, pickSR, showGraph, editNode, destinations, changeType, parentKind, showParent, parents,
     };
   },
 });
