@@ -346,3 +346,13 @@ form label {
 .target-link:hover, .source-link:hover { text-decoration:underline }
 .sources { max-height:78px; overflow:auto; padding-bottom:8px }
 .sources span { margin:3px 5px }
+
+.ar-links { display:flex; gap:8px; align-items:center; font-size:12px; margin-top:3px }
+.bind-sr { padding:0 6px; color:#145dcc; background:#edf4ff; border-radius:4px; flex:none }
+.bind-sr:hover { background:#dceaff }
+.ar-links .target-link { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.sr-picker { padding:12px; background:#f0f6ff; border-radius:7px; min-width:0 }
+.sr-picker .el-select { margin-top:7px }
+.link-summary { margin:10px 0 14px; overflow-wrap:anywhere; line-height:1.7 }
+.link-summary b { color:#155dcc }
+.link-summary .el-button { margin-left:10px }

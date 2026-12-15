@@ -189,7 +189,11 @@
             <template v-else-if="i===2">
               <span>{{row.fields[2]}}</span>
               <span v-if="row.children" class="child-count">{{row.children.length}} 条 AR</span>
-              <button v-if="row.targetId" class="target-link" @click="editNode(row.targetId)">→ {{row.fields[14]}} · {{row.fields[15]}} · {{row.fields[16]}}</button>
+              <div v-if="row.fields[13]==='AR' && m.targets[row.d]" class="ar-links">
+                <button class="bind-sr" @click="open('link',row)">{{row.fields[16]?'修改关联':'关联 SR'}}</button>
+                <button v-if="row.targetId" class="target-link" @click="editNode(row.targetId)">→ {{row.fields[14]}} · {{row.fields[15]}} · {{row.fields[16]}}</button>
+                <span v-else-if="row.fields[16]">{{row.fields[14]}} · {{row.fields[15]}} · {{row.fields[16]}}</span>
+              </div>
               <small v-if="row.issues.length" class="tree-issue">{{row.issues.join(' · ')}}</small>
             </template>
             <el-link v-else-if="i===16 && row.targetId" type="primary" @click="editNode(row.targetId)">{{row.fields[i]}}</el-link>
@@ -312,10 +316,23 @@
   :show-close="!busy"
   destroy-on-close
   align-center
-  :width="panel==='edit'?'790px':panel==='import'?'580px':'440px'"
-  :title="panel==='edit'?(edit.id?'编辑':'新建')+edit.d+'需求':panel==='login'?'管理员登录':panel==='password'?'修改管理员密码':'批量导入'+f.d+'需求'"
+  :width="panel==='link'?'610px':panel==='edit'?'790px':panel==='import'?'580px':'440px'"
+  :title="panel==='link'?'关联目标 SR':panel==='edit'?(edit.id?'编辑':'新建')+edit.d+'需求':panel==='login'?'管理员登录':panel==='password'?'修改管理员密码':'批量导入'+f.d+'需求'"
 >
-  <template v-if="panel==='edit'">
+  <template v-if="panel==='link'">
+    <div class="link-summary">
+      <b>{{edit.fields[1]}}</b> · {{edit.d}} · {{subs.find(s=>s.id===edit.s)?.name}}
+      <div>{{edit.fields[2]}}</div>
+    </div>
+    <sr-picker :selected="selectedSR" :options="candidates" @pick="pickSR"/>
+    <div class="link-summary" v-if="edit.fields[16]">
+      → {{edit.fields[14]}} · {{edit.fields[15]}} · {{edit.fields[16]}}
+      <el-button type="danger" link @click="pickSR()">解除关联</el-button>
+    </div>
+    <p v-else>不涉及跨域关联</p>
+    <small>每条 AR 最多关联一条 SR。多条 AR 可选择同一条 SR。</small>
+  </template>
+  <template v-else-if="panel==='edit'">
     <div class="hint line">
       当前项目　{{project?.name}}<span style="margin-left: auto">子系统</span
       ><el-select
@@ -336,6 +353,8 @@
         </el-select>
       </label>
       <label>需求编号<el-input v-model="edit.fields[1]" placeholder="请输入编号"/></label>
+      <sr-picker v-if="edit.fields[13]==='AR' && destinations.length" class="wide"
+        :selected="selectedSR" :options="candidates" @pick="pickSR"/>
       <label v-if="edit.fields[13]!=='SR'">协同上游需求
         <el-select v-model="edit.fields[0]" filterable allow-create default-first-option clearable placeholder="选择或输入本领域 SR 编号">
           <el-option v-for="n in upstreamSR" :key="n.id" :value="n.code">{{n.code}} · {{n.sub}} · {{n.title}}</el-option>
@@ -446,7 +465,7 @@
         :loading="busy"
         :disabled="panel==='import'&&!file"
         @click="submit()"
-        >{{panel==='login'?'登录':panel==='import'?'确认导入':panel==='edit'&&!edit.id?'保存':'保存修改'}}</el-button
+        >{{panel==='link'?'保存关联':panel==='login'?'登录':panel==='import'?'确认导入':panel==='edit'&&!edit.id?'保存':'保存修改'}}</el-button
       >
     </div></template
   >

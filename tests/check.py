@@ -212,6 +212,25 @@ try:
     shared = request("export", dict(p=2, d="软件领域", mode="all")).active
     assert shared.max_row == 3 and shared["B3"].value is None
     print("PASS: tree pagination, shared SR, upstream AR identities, filtering, flat export")
+    # Rebind one AR independently and verify reverse links after every save.
+    assert info["targets"]["功能领域"] == ["软件领域", "运控领域", "底软领域", "TestBench"]
+    ar_id = g["A2"]["id"]
+    for domain in info["targets"]["功能领域"]:
+        code = "SR-" + domain
+        add(domain, 2, code)
+        ar = request(f"rows/{ar_id}?p=2")
+        ar["fields"][14:] = [domain, "B", code]
+        request("rows", ar)
+        trace = graph()
+        assert trace["A2"]["children"] == [trace[code]["id"]]
+        assert trace[code]["incoming"] == [ar_id]
+        assert sum(ar_id in n["incoming"] for n in trace.values()) == 1
+        assert trace["S1"]["incoming"] == [children[0]["id"], children[2]["id"]]
+    ar = request(f"rows/{ar_id}?p=2")
+    ar["fields"][14:] = ["不涉及", "", ""]
+    request("rows", ar)
+    assert not any(ar_id in n["incoming"] for n in graph().values())
+    print("PASS: functional AR link, rebind and unlink across all four allowed domains")
     link = g["A1"]["id"]
     request(f"rows/{link}?p=1", None, 404)
     request("config", dict(table="subsystems", id=2, name="B2"))

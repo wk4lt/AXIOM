@@ -55,6 +55,25 @@ const app = createApp({
     });
     const focus = computed(() => rootId.value ? [graph.value.get(rootId.value)].filter(Boolean) : roots.value);
     const destinations = computed(() => m.targets?.[edit.value.d] || []);
+    // Keep the stored reference in the same three fields used by Excel.
+    const candidates = computed(() => {
+      const seen = new Map<string, number>();
+      const options = nodes.value.filter(n => n.kind === "SR" && destinations.value.includes(n.d))
+        .map(n => {
+          const key = JSON.stringify([n.d, n.sub, n.code]);
+          seen.set(key, (seen.get(key) || 0) + 1);
+          return { ...n, key, label: [n.code, n.d, n.sub, n.title].join(" · ") };
+        });
+      return options.map(n => ({...n, ambiguous: seen.get(n.key)! > 1}));
+    });
+    const selectedSR = computed(() => {
+      const [domain, sub, code] = edit.value.fields.slice(14);
+      return candidates.value.find(n => !n.ambiguous && n.d===domain && n.sub===sub && n.code===code)?.id;
+    });
+    function pickSR(id?: number) {
+      const target = candidates.value.find(n => n.id === id && !n.ambiguous);
+      edit.value.fields.splice(14, 3, target?.d || "不涉及", target?.sub || "", target?.code || "");
+    }
     const linkedSR = computed(() => nodes.value.filter(n => n.kind==="SR" &&
       n.d===edit.value.fields[14] && n.sub===edit.value.fields[15]));
     const upstreamSR = computed(() => nodes.value.filter(n => n.kind==="SR" && n.d===edit.value.d));
@@ -118,6 +137,9 @@ const app = createApp({
         for (const row of pageRows.value) {
           const text = index ? row.fields[index - 1] : row.sub;
           const value = index === 1 && row.incoming?.length ? row.incoming[0].code : index === 2 && !text ? "查看 / 编辑" : text;
+          if (index === 3 && row.fields[16]) {
+            width = Math.max(width, Math.ceil(ctx.measureText(row.fields.slice(14).join(" · ")).width) + 130);
+          }
           const length = ctx.measureText(value.slice(0, 128).replace(/\s+/g, " ")).width;
           width = Math.max(width, Math.ceil(length) + ([88, 85, 100, 118][index] ?? (index === 7 ? 52 : 32)));
           if (width >= cap) break;
@@ -214,7 +236,7 @@ const app = createApp({
       auth.value = { name: "admin", password: "", old: "" };
       report.value = null;
       file.value = undefined;
-      if (k === "edit") {
+      if (k === "edit" || k === "link") {
         if (!subs.value.length)
           return ElMessage.warning("请先由管理员为项目关联子系统");
         edit.value = row
@@ -241,8 +263,10 @@ const app = createApp({
       if (busy.value) return;
       busy.value = true;
       try {
-        if (k === "edit") {
+        if (k === "edit" || k === "link") {
           if (!edit.value.s) return ElMessage.warning("请选择子系统");
+          if (k === "link" && !selectedSR.value && edit.value.fields[14] !== "不涉及")
+            return ElMessage.warning("请选择唯一的目标 SR，或点击解除关联");
           await api("rows", edit.value);
         } else if (k === "delete") {
           if (
@@ -271,7 +295,7 @@ const app = createApp({
         ElMessage.success(
           k === "password" ? "密码已修改，请重新登录" : "操作成功",
         );
-        if (k === "edit" || k === "delete") {
+        if (k === "edit" || k === "link" || k === "delete") {
           checked.value = [];
           table.value?.clearSelection();
         }
@@ -366,7 +390,7 @@ const app = createApp({
       download,
       pick,
       widths, manual, resize, formIndices, tracing, nodes, graph, focus, rootId,
-      showGraph, editNode, destinations, changeType, linkedSR, upstreamSR,
+      candidates, selectedSR, pickSR, showGraph, editNode, destinations, changeType, linkedSR, upstreamSR,
     };
   },
 });
@@ -390,6 +414,20 @@ app.component("TraceNode", {
       <div v-if="node.children.length" class="branches" :class="{cross:node.kind==='AR'}">
         <trace-node v-for="id in node.children" :key="id" :node="graph.get(id)" :graph="graph" :on-edit-node="onEditNode" />
       </div>
+    </div>`
+});
+app.component("SrPicker", {
+  props: ["options", "selected"],
+  emits: ["pick"],
+  template: `
+    <div class="sr-picker">
+      <strong>跨领域关联</strong>
+      <el-select :model-value="selected" filterable @change="$emit('pick', $event)"
+        placeholder="搜索目标 SR 编号、标题、领域或子系统"
+        no-data-text="暂无可选 SR，请确认目标需求已设置为 SR 类型">
+        <el-option v-for="n in options" :key="n.id" :value="n.id" :disabled="n.ambiguous"
+          :label="n.label + (n.ambiguous ? '（重号）' : '')"/>
+      </el-select>
     </div>`
 });
 app.config.errorHandler = show;
