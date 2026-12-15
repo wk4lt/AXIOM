@@ -9,6 +9,15 @@ os.environ["RD_DATA"] = tmp.name
 import app
 
 app.setpass("temporary-only-test")
+# Seed legacy and existing target rows before the server opens this database.
+with app.engine.begin() as db:
+    db.exec_driver_sql("INSERT INTO projects VALUES (-99, '旧项目')")
+    db.exec_driver_sql("INSERT INTO subsystems VALUES (-99, '旧子系统')")
+    db.exec_driver_sql("INSERT INTO links VALUES (-99,-99)")
+    legacy_rows = [(i, name, app.encode(["", "同一编号", str(i)] + [""] * 10))
+                   for i, name in enumerate(["软件", "HELF领域", "底软领域"], 1)]
+    db.exec_driver_sql("INSERT INTO requirements(id,p,s,d,fields) VALUES(?,-99,-99,?,?)", legacy_rows)
+subprocess.run([sys.executable, "-c", "import app"], check=True)
 with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
     port = s.getsockname()[1]
@@ -66,11 +75,17 @@ try:
     for p in (1, 2):
         request("config", dict(table="links", id=p, ids=[1, 2]))
     request("logout", {})
-    scope = dict(p=1, d="软件")
+    assert info["domains"] == ["功能领域", "软件领域", "运控领域", "底软领域", "TestBench", "DevBench"]
+    scope = dict(p=1, d="软件领域")
 
     def rows(**kw):
         return request("rows?" + urlencode({**scope, **kw}))
 
+    for domain, ids in [("软件领域", [1]), ("底软领域", [3, 2])]:
+        migrated = rows(p=-99, d=domain)["rows"]
+        assert [a["id"] for a in migrated] == ids
+        for a in migrated:
+            assert a["fields"] == json.loads(legacy_rows[a["id"] - 1][2])
     wb = request("export", dict(mode="template"))
     ws = wb.active
     expected = "子系统 父需求编号 需求编号 标题 PI 变更说明 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果".split()
@@ -105,8 +120,15 @@ try:
         report = request("import?" + urlencode(scope), buf.getvalue())
         assert report["count"] == 2 and len(report["errors"]) == 1
     assert rows()["total"] == 4 and rows(s=1)["total"] == 2 and rows(p=2)["total"] == 0
-    for d in info["domains"][1:]:
+    for d in set(info["domains"]) - {scope["d"]}:
         assert rows(d=d)["total"] == 0
+    for domain in info["domains"]:
+        target = dict(p=1, d=domain)
+        if domain != scope["d"]:
+            assert request("import?" + urlencode(target), buf.getvalue())["count"] == 2
+        exported_rows = request("export", dict(**target, mode="all")).active
+        assert exported_rows.max_row == (5 if domain == scope["d"] else 3)
+        assert all(a["d"] == domain for a in rows(d=domain)["rows"])
     row = rows()["rows"][0]
     assert row["fields"][4:7] == ["", "多行\n文字", "高"]
     row["fields"][4] = "历史领域值"

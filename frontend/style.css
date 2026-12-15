@@ -101,7 +101,8 @@ nav {
 }
 nav button {
   font-size: 17px;
-  padding: 14px 24px;
+  padding: 14px clamp(10px, 1.5vw, 24px);
+  white-space: nowrap;
   border-bottom: 3px solid transparent;
 }
 nav button.chosen,

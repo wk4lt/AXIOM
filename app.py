@@ -36,7 +36,13 @@ CREATE TABLE IF NOT EXISTS administrators(name TEXT PRIMARY KEY,salt TEXT,hash T
 with engine.begin() as c:
     c.connection.driver_connection.executescript(schema)
 
-domains = ["软件", "功能领域", "运控领域", "HELF领域"]
+    # Rename legacy tabs in place. Existing target rows and record IDs stay intact.
+    c.exec_driver_sql(
+        "UPDATE requirements SET d=? WHERE d=?",
+        [("软件领域", "软件"), ("底软领域", "HELF领域")],
+    )
+
+domains = ["功能领域", "软件领域", "运控领域", "底软领域", "TestBench", "DevBench"]
 headers = "子系统 父需求编号 需求编号 标题 PI 领域 变更说明 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果".split()
 # The API keeps the legacy field position so existing database rows stay intact.
 excel_indices = [i for i, name in enumerate(headers) if name != "领域"]

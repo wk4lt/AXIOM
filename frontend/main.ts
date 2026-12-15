@@ -23,7 +23,7 @@ const app = createApp({
     });
     const f = reactive({
       p: 0,
-      d: "软件",
+      d: "",
       s: 0,
       keyword: "",
       pi: "",
@@ -146,6 +146,7 @@ const app = createApp({
     async function meta() {
       const prior = f.p;
       Object.assign(m, await api("meta"));
+      if (!m.domains.includes(f.d)) f.d = m.domains[0];
       if (!project.value) f.p = m.projects[0]?.id || 0;
       if (!m.admin) settings.value = false;
       if (prior !== f.p) return reset();
