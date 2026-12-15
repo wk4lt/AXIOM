@@ -45,6 +45,48 @@ const app = createApp({
       auth = ref<any>({}),
       input = ref(),
       loading = ref(false);
+    // Keep the legacy Excel/API index for 领域 without exposing it in the form.
+    const formIndices = computed(() =>
+      m.headers.slice(1).map((_: string, i: number) => i).filter((i: number) => i !== 4),
+    );
+    const manual = ref<Record<string, number>>({});
+    const widthKey = "axiom:requirement-widths:v1";
+    try {
+      const saved = JSON.parse(localStorage.getItem(widthKey) || "{}");
+      if (saved && typeof saved === "object") manual.value = saved;
+    } catch { /* Storage can be disabled. */ }
+    function resize(width?: number, _old?: number, column?: { label: string }) {
+      if (column && width) manual.value[column.label] = Math.round(width);
+      else manual.value = {};
+      try { localStorage.setItem(widthKey, JSON.stringify(manual.value)); }
+      catch { /* Keep the setting in memory. */ }
+    }
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    const font = getComputedStyle(document.body).fontFamily;
+    const widths = computed(() => {
+      const result: Record<string, number> = {};
+      m.headers.forEach((label: string, index: number) => {
+        const override = manual.value[label];
+        if (Number.isFinite(override) && override > 0) {
+          result[label] = override;
+          return;
+        }
+        ctx.font = "600 14px " + font;
+        const heading = Math.ceil(ctx.measureText(label).width) + 36;
+        ctx.font = "14px " + font;
+        const cap = index === 3 ? 400 : 320;
+        let width = Math.max(heading, index === 3 ? 170 : 76);
+        for (const row of list.value) {
+          const text = index ? row.fields[index - 1] : row.sub;
+          const value = index === 2 && !text ? "查看 / 编辑" : text;
+          const length = ctx.measureText(value.slice(0, 128).replace(/\s+/g, " ")).width;
+          width = Math.max(width, Math.ceil(length) + (index === 7 ? 52 : 32));
+          if (width >= cap) break;
+        }
+        result[label] = Math.max(heading, Math.min(cap, width));
+      });
+      return result;
+    });
     const project = computed(() => m.projects.find((a) => a.id === f.p));
     const subs = computed(() =>
       m.subsystems.filter((a) =>
@@ -276,7 +318,7 @@ const app = createApp({
       configure,
       download,
       pick,
-      widths: [120, 125, 230, 78, 108, 260, 85, 160, 118, 150, 130, 240, 240],
+      widths, manual, resize, formIndices,
     };
   },
 });

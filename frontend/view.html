@@ -124,6 +124,8 @@
       </div>
       <el-table
         ref="table"
+        border
+        @header-dragend="resize"
         :data="list"
         row-key="id"
         v-loading="loading"
@@ -133,18 +135,18 @@
         scrollbar-always-on
         empty-text="暂无符合条件的需求"
       >
-        <el-table-column type="selection" width="45" reserve-selection fixed />
+        <el-table-column type="selection" width="45" :resizable="false" reserve-selection fixed />
         <el-table-column
           prop="sub"
           label="子系统"
-          width="110"
+          :width="widths['子系统']"
           show-overflow-tooltip
         />
         <el-table-column
           v-for="i in [0,1,2,3,4,6,8,5,7,9,10,11,12]"
           :key="i"
           :label="m.headers[i+1]"
-          :width="widths[i]"
+          :width="widths[m.headers[i+1]]"
           show-overflow-tooltip
         >
           <template #default="{row}"
@@ -162,7 +164,8 @@
       <footer>
         <span
           >共 {{total}} 条 {{checked.length?' · 已选 '+checked.length+' 条':''}}</span
-        ><el-pagination
+        ><el-button v-if="Object.keys(manual).length" link type="primary" @click="resize()">恢复自动列宽</el-button>
+        <el-pagination
           background
           v-model:current-page="f.page"
           v-model:page-size="f.size"
@@ -279,10 +282,10 @@
     </div>
     <div class="grid">
       <label
-        v-for="(h,i) in m.headers.slice(1)"
-        :key="h"
-        :class="{wide:[2,5,10,11,12].includes(i)}"
-        >{{h}}<el-input
+        v-for="i in formIndices"
+        :key="i"
+        :class="{wide:[2,3,5,10,11,12].includes(i)}"
+        >{{m.headers[i+1]}}<el-input
           v-model="edit.fields[i]"
           :type="[5,11,12].includes(i)?'textarea':'text'"
           placeholder="请输入"
