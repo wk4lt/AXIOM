@@ -279,7 +279,7 @@ def trace_rows(c, p):
     for ident, sid, d, sub, upstream, code, title, kind, dest, target_sub, number in c.exec_driver_sql(sql, (p,)):
         nodes[ident] = dict(id=ident, s=sid, d=d, sub=sub, code=code, title=title,
                             kind=kind, upstream=upstream, dest=dest, targetSub=target_sub,
-                            number=number, issues=[], children=[])
+                            number=number, issues=[], children=[], incoming=[])
         if kind == "SR":
             local.setdefault((d, sub, code), []).append(ident)
             by_domain.setdefault((d, code), []).append(ident)
@@ -299,6 +299,7 @@ def trace_rows(c, p):
             target = resolve(local.get(key, []), "目标 SR")
             if target:
                 a["children"].append(target)
+                nodes[target]["incoming"].append(a["id"])
     return list(nodes.values())
 
 
@@ -349,7 +350,42 @@ def delete(ident: int, rev: int):
     return True
 
 
-def query(p, d, s=0, keyword="", pi="", ids=None, page=0, size=20):
+def tree_page(c, p, matches, page, size):
+    """Page by root, preserving all matching children even across page boundaries."""
+    nodes = {n["id"]: n for n in trace_rows(c, p)}
+    matched = set(matches)
+    roots = [i for i in matches if nodes.get(i, {}).get("parent") not in matched]
+    groups = {}
+    for ident in roots[(page - 1) * size:page * size]:
+        node = nodes.get(ident)
+        groups[ident] = [k for k in node["children"] if k in matched] if node and node["kind"] == "SR" else []
+    page_ids = list(groups) + [i for children in groups.values() for i in children]
+    records = {}
+    for item in c.exec_driver_sql(
+        """SELECT r.*,t.name AS sub FROM requirements r JOIN subsystems t ON t.id=r.s
+           WHERE r.p=? AND r.id IN (SELECT value FROM json_each(?))""",
+        (p, json.dumps(page_ids)),
+    ).mappings():
+        ident = item["id"]
+        node = nodes.get(ident, {})
+        row = dict(item)
+        row["fields"] = unpack(row["fields"])
+        row["issues"] = node.get("issues", [])
+        row["incoming"] = [
+            {k: nodes[i][k] for k in ("id", "d", "sub", "code", "title")}
+            for i in node.get("incoming", [])
+        ]
+        if node.get("kind") == "AR":
+            row["targetId"] = next(iter(node["children"]), None)
+            row["parentId"] = node.get("parent")
+        records[ident] = row
+    for ident, children in groups.items():
+        if children:
+            records[ident]["children"] = [records[i] for i in children]
+    return [records[i] for i in groups], len(roots)
+
+
+def query(p, d, s=0, keyword="", pi="", ids=None, page=0, size=20, tree=False):
     check(d in domains)
     where = " FROM requirements r JOIN subsystems t ON t.id=r.s WHERE r.p=? AND r.d=?"
     args = [p, d]
@@ -366,14 +402,21 @@ def query(p, d, s=0, keyword="", pi="", ids=None, page=0, size=20):
         where += " AND r.id IN (SELECT value FROM json_each(?))"
         args.append(json.dumps(ids))
     with engine.connect() as c:
-        total = c.exec_driver_sql("SELECT count(*)" + where, tuple(args)).scalar()
-        sql = "SELECT r.*,t.name AS sub" + where + " ORDER BY r.id DESC"
-        if page:
-            sql += " LIMIT ? OFFSET ?"
-            args.extend([size, (page - 1) * size])
-        rows = [dict(a) for a in c.exec_driver_sql(sql, tuple(args)).mappings()]
-        for a in rows:
-            a["fields"] = unpack(a["fields"])
+        c.exec_driver_sql("BEGIN")
+        if tree:
+            matches = c.exec_driver_sql("SELECT r.id" + where + " ORDER BY r.id DESC", tuple(args)).scalars().all()
+            rows, groups = tree_page(c, p, matches, page, size)
+            total = len(matches)
+        else:
+            total = c.exec_driver_sql("SELECT count(*)" + where, tuple(args)).scalar()
+            sql = "SELECT r.*,t.name AS sub" + where + " ORDER BY r.id DESC"
+            if page:
+                sql += " LIMIT ? OFFSET ?"
+                args.extend([size, (page - 1) * size])
+            rows = [dict(a) for a in c.exec_driver_sql(sql, tuple(args)).mappings()]
+            for a in rows:
+                a["fields"] = unpack(a["fields"])
+            groups = total
         pis = [
             a[0]
             for a in c.exec_driver_sql(
@@ -382,7 +425,7 @@ def query(p, d, s=0, keyword="", pi="", ids=None, page=0, size=20):
             )
             if a[0]
         ]
-    return dict(rows=rows, total=total, pis=pis)
+    return dict(rows=rows, total=total, groups=groups, pis=pis)
 
 
 @app.get("/api/rows")
@@ -394,9 +437,10 @@ def listing(
     pi: str = "",
     page: int = 1,
     size: int = 20,
+    tree: bool = False,
 ):
     check(page > 0 and size in (10, 20, 50, 100))
-    return query(p, d, s, keyword, pi, page=page, size=size)
+    return query(p, d, s, keyword, pi, page=page, size=size, tree=tree)
 
 
 @app.post("/api/export")

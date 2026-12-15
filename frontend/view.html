@@ -140,6 +140,10 @@
       </div>
       <el-table
         ref="table"
+        class="req-tree"
+        :tree-props="{children:'children', checkStrictly:true}"
+        :indent="18"
+        :row-class-name="({row})=>row.fields[13]==='SR'?'sr-row':''"
         border
         @header-dragend="resize"
         :data="list"
@@ -165,11 +169,31 @@
           :width="widths[m.headers[i+1]]"
           show-overflow-tooltip
         >
-          <template #default="{row}"
-            ><el-link type="primary" v-if="i===1" @click="open('edit',row)"
-              >{{row.fields[i]||'查看 / 编辑'}}</el-link
-            ><span
-              v-else-if="i===6"
+          <template #default="{row}">
+            <el-popover v-if="i===0 && row.incoming.length" trigger="click" placement="bottom-start" :width="380">
+              <template #reference>
+                <button class="source-link">{{row.incoming[0].code}}<b v-if="row.incoming.length>1">+{{row.incoming.length-1}}</b></button>
+              </template>
+              <strong>承接的上游 AR · {{row.incoming.length}} 条</strong>
+              <div class="source-list">
+                <button v-for="ar in row.incoming" :key="ar.id" @click="editNode(ar.id)">
+                  <b>{{ar.code}}</b>　{{ar.d}} · {{ar.sub}}<br>{{ar.title}}
+                </button>
+              </div>
+            </el-popover>
+            <el-link v-else-if="i===0 && row.parentId" type="primary" @click="editNode(row.parentId)">{{row.fields[0]}}</el-link>
+            <template v-else-if="i===1">
+              <b v-if="row.fields[13]" class="kind" :class="row.fields[13]">{{row.fields[13]}}</b>
+              <el-link type="primary" @click="open('edit',row)">{{row.fields[i]||'查看 / 编辑'}}</el-link>
+            </template>
+            <template v-else-if="i===2">
+              <span>{{row.fields[2]}}</span>
+              <span v-if="row.children" class="child-count">{{row.children.length}} 条 AR</span>
+              <button v-if="row.targetId" class="target-link" @click="editNode(row.targetId)">→ {{row.fields[14]}} · {{row.fields[15]}} · {{row.fields[16]}}</button>
+              <small v-if="row.issues.length" class="tree-issue">{{row.issues.join(' · ')}}</small>
+            </template>
+            <el-link v-else-if="i===16 && row.targetId" type="primary" @click="editNode(row.targetId)">{{row.fields[i]}}</el-link>
+            <span v-else-if="i===6"
               class="tag"
               :class="{'high':row.fields[i]==='高','mid':row.fields[i]==='中','low':row.fields[i]==='低'}"
               >{{row.fields[i]}}</span
@@ -179,14 +203,19 @@
       </el-table>
       <footer>
         <span
-          >共 {{total}} 条 {{checked.length?' · 已选 '+checked.length+' 条':''}}</span
-        ><el-button v-if="Object.keys(manual).length" link type="primary" @click="resize()">恢复自动列宽</el-button>
+          >共 {{total}} 条 · {{groups}} 组 {{checked.length?' · 已选 '+checked.length+' 条':''}}</span
+        >
+        <div v-if="list.some(r=>r.children)">
+          <el-button link type="primary" @click="expandPage(true)">展开本页</el-button>
+          <el-button link @click="expandPage(false)">收起本页</el-button>
+        </div>
+        <el-button v-if="Object.keys(manual).length" link type="primary" @click="resize()">恢复自动列宽</el-button>
         <el-pagination
           background
           v-model:current-page="f.page"
           v-model:page-size="f.size"
           :page-sizes="[10,20,50,100]"
-          :total="total"
+          :total="groups"
           layout="sizes,prev,pager,next"
           @current-change="load"
         />
@@ -295,6 +324,10 @@
         placeholder="请选择子系统"
         ><el-option v-for="a in subs" :key="a.id" :label="a.name" :value="a.id"
       /></el-select>
+    </div>
+    <div v-if="edit.fields[13]==='SR' && graph.get(edit.id)?.incoming.length" class="sources">
+      承接上游 AR
+      <span v-for="id in graph.get(edit.id).incoming" :key="id">{{graph.get(id).d}} · {{graph.get(id).sub}} · {{graph.get(id).code}}</span>
     </div>
     <div class="grid editor">
       <label>需求类型

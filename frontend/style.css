@@ -328,3 +328,21 @@ form label {
 .branches>.branch:last-child:after { bottom:50% }
 .legend { font-size:14px; color:#516681 }
 .legend:before { width:28px }
+.req-tree .sr-row { --el-table-tr-bg-color:#f5f9ff }
+.req-tree .el-table__expand-icon { color:#1959cc; font-size:15px }
+.req-tree .kind, .child-count, .source-link b, .sources span {
+  display:inline-block; border-radius:4px; background:#e2edff; color:#1856ba;
+  padding:1px 6px; font-size:12px; line-height:20px; margin-right:7px; vertical-align:middle;
+}
+.req-tree .kind.AR { background:#dcf7f0; color:#067565 }
+.child-count, .source-link b { margin:0 0 0 8px }
+.source-link { color:#145dcc; padding:0 }
+.source-list { max-height:280px; overflow:auto; margin-top:8px }
+.source-list button { display:block; text-align:left; width:100%; padding:9px; border-top:1px solid #e4ebf6; overflow-wrap:anywhere }
+.source-list b { color:#155acd }
+.source-list button:hover { background:#f3f8ff }
+.target-link, .tree-issue { display:block; color:#087567; padding:0; font-size:12px; text-align:left }
+.tree-issue { color:#aa5500 }
+.target-link:hover, .source-link:hover { text-decoration:underline }
+.sources { max-height:78px; overflow:auto; padding-bottom:8px }
+.sources span { margin:3px 5px }

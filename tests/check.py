@@ -189,6 +189,29 @@ try:
     assert g["F1"]["children"] == [g["A1"]["id"], g["A2"]["id"]]
     for start, end in [("A1","S1"), ("S1","SA1"), ("SA1","D1")]:
         assert g[start]["children"] == [g[end]["id"]]
+    # Two different upstream ARs share a single target, even across subsystems.
+    add("功能领域", 2, "A5", "F1", "软件领域", "B", "S1")
+    source = rows(p=2, d="功能领域", tree=True)
+    assert (source["total"], source["groups"]) == (4, 1)
+    children = source["rows"][0]["children"]
+    assert [r["fields"][1] for r in children] == ["A1", "A2", "A5"]
+    assert [r["targetId"] for r in children] == [g["S1"]["id"], None, g["S1"]["id"]]
+    target = rows(p=2, d="软件领域", tree=True)["rows"][0]
+    assert [r["code"] for r in target["incoming"]] == ["A1", "A5"]
+    assert [r["sub"] for r in target["incoming"]] == ["A", "B"]
+    assert graph()["S1"]["incoming"] == [children[0]["id"], children[2]["id"]]
+    assert target["children"][0]["fields"][1] == "SA1"
+    filtered = rows(p=2, d="功能领域", tree=True, s=2)
+    assert filtered["total"] == 1 and filtered["rows"][0]["parentId"] == g["F1"]["id"]
+    assert rows(p=2, d="功能领域", tree=True, keyword="A5")["rows"][0]["fields"][1] == "A5"
+    assert rows(p=-99, d="底软领域", tree=True)["groups"] == 2
+    for i in range(10):
+        add("功能领域", 1, f"EXTRA-{i}")
+    second = rows(p=2, d="功能领域", tree=True, page=2, size=10)
+    assert second["groups"] == 11 and second["rows"][0]["children"] == children
+    shared = request("export", dict(p=2, d="软件领域", mode="all")).active
+    assert shared.max_row == 3 and shared["B3"].value is None
+    print("PASS: tree pagination, shared SR, upstream AR identities, filtering, flat export")
     link = g["A1"]["id"]
     request(f"rows/{link}?p=1", None, 404)
     request("config", dict(table="subsystems", id=2, name="B2"))

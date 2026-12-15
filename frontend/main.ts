@@ -36,6 +36,7 @@ const app = createApp({
       list = ref<any[]>([]),
       pis = ref([]),
       total = ref(0),
+      groups = ref(0),
       checked = ref<number[]>([]),
       table = ref(),
       busy = ref(false);
@@ -95,6 +96,12 @@ const app = createApp({
     }
     const ctx = document.createElement("canvas").getContext("2d")!;
     const font = getComputedStyle(document.body).fontFamily;
+    const pageRows = computed(() => list.value.flatMap(row => [row, ...(row.children || [])]));
+    function expandPage(expand: boolean) {
+      for (const row of list.value) {
+        if (row.children?.length) table.value?.toggleRowExpansion(row, expand);
+      }
+    }
     const widths = computed(() => {
       const result: Record<string, number> = {};
       m.headers.forEach((label: string, index: number) => {
@@ -108,11 +115,11 @@ const app = createApp({
         ctx.font = "14px " + font;
         const cap = index === 3 ? 400 : 320;
         let width = Math.max(heading, index === 3 ? 170 : 76);
-        for (const row of list.value) {
+        for (const row of pageRows.value) {
           const text = index ? row.fields[index - 1] : row.sub;
-          const value = index === 2 && !text ? "查看 / 编辑" : text;
+          const value = index === 1 && row.incoming?.length ? row.incoming[0].code : index === 2 && !text ? "查看 / 编辑" : text;
           const length = ctx.measureText(value.slice(0, 128).replace(/\s+/g, " ")).width;
-          width = Math.max(width, Math.ceil(length) + (index === 7 ? 52 : 32));
+          width = Math.max(width, Math.ceil(length) + ([88, 85, 100, 118][index] ?? (index === 7 ? 52 : 32)));
           if (width >= cap) break;
         }
         result[label] = Math.max(heading, Math.min(cap, width));
@@ -155,7 +162,7 @@ const app = createApp({
       }
       loading.value = true;
       try {
-        const a = await api("rows?" + new URLSearchParams(f as any));
+        const a = await api("rows?tree=true&" + new URLSearchParams(f as any));
         if (n !== seq) return;
         if (f.page > 1 && !a.rows.length) {
           f.page = 1;
@@ -163,6 +170,7 @@ const app = createApp({
         }
         list.value = a.rows;
         total.value = a.total;
+        groups.value = a.groups;
         pis.value = a.pis;
       } finally {
         if (n === seq) loading.value = false;
@@ -210,7 +218,7 @@ const app = createApp({
         if (!subs.value.length)
           return ElMessage.warning("请先由管理员为项目关联子系统");
         edit.value = row
-          ? JSON.parse(JSON.stringify(row))
+          ? {id: row.id, rev: row.rev, p: row.p, d: row.d, s: row.s, fields: [...row.fields]}
           : { p: f.p, d: f.d, s: f.s || undefined, fields: Array(17).fill("") };
         if (!row) edit.value.fields[13] = "SR";
         if (!tracing.value) refreshGraph().catch(show);
@@ -337,7 +345,7 @@ const app = createApp({
       subs,
       ids,
       list,
-      total,
+      total, groups, expandPage,
       checked,
       table,
       auth,
@@ -374,6 +382,7 @@ app.component("TraceNode", {
         <small>{{node.d}} · {{node.sub}}</small>
         <strong><b>{{node.kind}}</b>{{node.code}}</strong>
         <span>{{node.title}}</span>
+        <small v-if="node.incoming?.length">承接 {{node.incoming.length}} 条上游 AR</small>
         <em v-if="node.issues.length">{{node.issues.join(' · ')}}</em>
         <small v-if="node.number && !node.children.length">{{node.dest}} · {{node.targetSub}} · {{node.number}}</small>
         <small v-if="node.kind==='AR' && !node.parent">上游 {{node.upstream}}</small>
@@ -384,4 +393,5 @@ app.component("TraceNode", {
     </div>`
 });
 app.config.errorHandler = show;
+zhCn.el.pagination.pagesize = "组/页";
 app.use(ElementPlus, { locale: zhCn }).mount("#app");
