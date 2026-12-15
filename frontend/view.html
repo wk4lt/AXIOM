@@ -415,7 +415,7 @@
       ><h3>已新增 {{report.count}} 条，失败 {{report.errors.length}} 条</h3>
       <p v-for="w in report.warnings">{{w}}</p><p v-for="e in report.errors">{{e}}</p></template
     >
-    <p>读取首个工作表，共 {{formIndices.length+1}} 列。请使用当前领域模板。第一列填写子系统名称，可包含多个子系统。多个协同下游SR编号用 Alt+Enter 换行，协同下游子系统填共用值或逐行对应。</p>
+    <p>读取首个工作表，共 {{formIndices.length+1}} 列。请使用当前领域模板。第一列填写子系统名称，可包含多个子系统。<span v-if="formIndices.includes(14)">多个协同下游SR编号用 Alt+Enter 换行，协同下游子系统填共用值或逐行对应。</span></p>
     <el-alert
       title="每行都会新增。重复上传会产生重复记录。"
       type="warning"

@@ -104,16 +104,22 @@ try:
     old_expected = "子系统 父需求编号 协同上游需求 需求编号 标题 PI 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 目标领域 目标子系统 目标SR编号 变更说明".split()
     expected = "子系统 父需求编号 协同上游需求 需求编号 协同下游领域 协同下游子系统 协同下游SR编号 标题 PI 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 变更说明".split()
     functional = [label for label in expected if label != "协同上游需求"]
+    compact = [label for label in expected if not label.startswith("协同下游")]
+    layouts = {"功能领域": functional, "底软领域": compact, "TestBench": compact, "DevBench": compact}
     assert [a.value for a in ws[1]] == expected
     for domain in info["domains"]:
-        columns = functional if domain == "功能领域" else expected
+        columns = layouts.get(domain, expected)
         assert [info["headers"][i] for i in info["orders"][domain]] == columns
         template = request("export", dict(mode="template", d=domain)).active
         assert list(next(template.values)) == columns
         dv = template.data_validations.dataValidation
-        assert str(dv[0].sqref) == ("P2:P5001" if domain == "功能领域" else "Q2:Q5001")
-        assert str(dv[1].sqref) == ("D2:D5001" if domain == "功能领域" else "E2:E5001")
-        assert template[template.freeze_panes].column == columns.index("协同下游领域")+1
+        type_col = {15:"N", 17:"P", 18:"Q"}[len(columns)]
+        assert str(dv[0].sqref) == f"{type_col}2:{type_col}5001"
+        if columns == compact:
+            assert len(dv) == 1 and template["E1"].value == "标题"
+        else:
+            assert str(dv[1].sqref) == ("D2:D5001" if domain == "功能领域" else "E2:E5001")
+        assert template[template.freeze_panes].column == columns.index("需求编号")+2
     print("PASS: all six domains, column order, dropdowns and freeze panes")
     legacy = request("export", dict(mode="template"))
     legacy.active.insert_cols(6)
@@ -160,9 +166,20 @@ try:
                 content = out.getvalue()
             assert request("import?" + urlencode(target), content)["count"] == 2
         exported_rows = request("export", dict(**target, mode="all")).active
-        assert list(next(exported_rows.values)) == (functional if domain == "功能领域" else expected)
+        assert list(next(exported_rows.values)) == (layouts.get(domain, expected))
         assert exported_rows.max_row == (5 if domain == scope["d"] else 3)
         assert all(a["d"] == domain for a in rows(d=domain)["rows"])
+        if domain in ("底软领域", "TestBench", "DevBench"):
+            assert exported_rows.max_column == 15 and exported_rows["C2"].value == "001"
+            assert exported_rows["E2"].value == "测试" and exported_rows["O2"].value == "多行\n文字"
+            new_file = request("export", dict(**target, mode="template"))
+            new_file.active.append(["A", "", "上游编号", "SR-X", "独立需求"] + [""]*8 + ["SR", "变更"])
+            output = io.BytesIO()
+            new_file.save(output)
+            assert request("import?" + urlencode(target), output.getvalue())["count"] == 1
+            record = rows(d=domain, keyword="SR-X")["rows"][0]
+            assert record["fields"][0:3] == ["上游编号", "SR-X", "独立需求"]
+            assert record["fields"][13] == "SR" and record["fields"][5] == "变更"
     row = rows()["rows"][0]
     assert row["fields"][4:7] == ["", "多行\n文字", "高"]
     row["fields"][4] = "历史领域值"
@@ -214,7 +231,9 @@ try:
     report = request("import?" + urlencode(dict(p=2,d="功能领域")), data.getvalue())
     assert report["count"] == 3 and len(report["errors"]) == 1
     assert report["warnings"] == ["第 2 行已导入，待关联：协同下游 SR 未找到"]
-    assert request("trace?p=1") == []
+    assert sorted((n["d"], n["code"]) for n in request("trace?p=1")) == sorted(
+        (d, "SR-X") for d in ("底软领域", "TestBench", "DevBench")
+    )
     add("软件领域", 2, "S1")
     add("软件领域", 2, "SA1", "S1", "DevBench", "A", "D1")
     add("DevBench", 1, "D1")
@@ -319,7 +338,7 @@ try:
     assert request(f"rows/{link}?p=2")["fields"][0] == "EXTRA-0"
     print("PASS: independent parent, migration, clearing and reparenting")
     print("PASS: multi-target, shared SR, partial resolution, Excel round trip, rename")
-    print("PASS: SR/AR, trace, rename, cross-subsystem, isolation, ambiguous matches, 17/18 columns")
+    print("PASS: SR/AR, trace, rename, cross-subsystem, isolation, ambiguous matches, 15/17/18 columns")
     # Child-first Excel import, with two IR rows rejected independently.
     ir_scope = dict(p=1, d="功能领域")
     ir_book = request("export", dict(**ir_scope, mode="template"))

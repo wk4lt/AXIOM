@@ -57,7 +57,13 @@ domains = ["功能领域", "软件领域", "运控领域", "底软领域", "Test
 headers = "子系统 协同上游需求 需求编号 标题 PI 领域 变更说明 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 协同下游领域 协同下游子系统 协同下游SR编号 父需求编号".split()
 # Display and Excel share one projection without moving persisted field slots.
 column_order = [0, 18, 1, 2, 15, 16, 17, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 6]
-orders = {d: [i for i in column_order if i != 1 or d != "功能领域"] for d in domains}
+upstream_only = {"底软领域", "TestBench", "DevBench"}
+orders = {
+    d: [i for i in column_order
+        if not (i == 1 and d == "功能领域")
+        and not (i in (15, 16, 17) and d in upstream_only)]
+    for d in domains
+}
 legacy_order = [0, 18, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 6]
 legacy_headers = [headers[i] for i in legacy_order]
 legacy_headers[14:17] = ["目标领域", "目标子系统", "目标SR编号"]
@@ -521,13 +527,16 @@ def export(x: dict):
         1: "可选的协同信息，不参与树形分组。",
         14: "本领域层级为 IR → SR → AR。IR 不参与跨领域协同。",
         15: "仅 AR 可填。每条 AR 只选一个协同下游领域，可在该领域内关联多个 SR。",
-        16: f"共用一个子系统时只填一次。跨子系统用 Alt+Enter 换行，与 {letters[17]} 列逐行对应。",
+        16: "共用一个子系统时只填一次。跨子系统用 Alt+Enter 换行，与协同下游SR编号逐行对应。",
         17: "多个协同下游SR编号用 Alt+Enter 换行，每行一个编号。每条 AR 只占一行。",
     }
     for key, note in notes.items():
         if key in letters:
             ws[letters[key] + "1"].comment = Comment(note, "AXIOM")
-    for col, options in [(letters[14], ["IR", "SR", "AR"]), (letters[15], targets.get(domain, []) + ["不涉及"])]:
+    dropdowns = [(letters[14], ["IR", "SR", "AR"])]
+    if 15 in letters:
+        dropdowns.append((letters[15], targets.get(domain, []) + ["不涉及"]))
+    for col, options in dropdowns:
         rule = DataValidation(type="list", formula1='"' + ",".join(options) + '"',
                               allow_blank=True, showErrorMessage=True, error="请从下拉列表中单选")
         ws.add_data_validation(rule)
@@ -559,7 +568,7 @@ def export(x: dict):
         h = ws.cell(1, i)
         h.fill = PatternFill("solid", fgColor="1558C6")
         h.font = Font(bold=True, color="FFFFFF")
-    ws.freeze_panes = letters[15] + "2"
+    ws.freeze_panes = get_column_letter(excel_indices.index(2) + 2) + "2"
     ws.auto_filter.ref = ws.dimensions
     ws.row_dimensions[1].height = 24
     data = io.BytesIO()
@@ -595,6 +604,9 @@ def ingest(
         expected = [headers[i] for i in excel_indices]
         if head == legacy_headers + [None]:
             excel_indices = legacy_order
+        elif d in upstream_only and head == [headers[i] for i in column_order] + [None]:
+            # Accept the preceding release's exact 18-column layout.
+            excel_indices = column_order
         else:
             check("领域" not in head, "旧表包含「领域」，请下载当前领域的新版模板")
             check(head[:len(expected)] == expected and not any(head[len(expected):]),
