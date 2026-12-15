@@ -73,7 +73,14 @@ try:
 
     wb = request("export", dict(mode="template"))
     ws = wb.active
-    assert [a.value for a in ws[1]] == app.headers
+    expected = "子系统 父需求编号 需求编号 标题 PI 变更说明 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果".split()
+    assert [a.value for a in ws[1]] == expected
+    legacy = request("export", dict(mode="template"))
+    legacy.active.insert_cols(6)
+    legacy.active["F1"] = "领域"
+    old = io.BytesIO()
+    legacy.save(old)
+    assert "领域" in request("import?" + urlencode(scope), old.getvalue(), 400)["detail"]
     for sub in ["A", "B", "未知"]:
         ws.append(
             [
@@ -82,7 +89,6 @@ try:
                 "00012",
                 "测试",
                 "PI1",
-                "运控领域",
                 "多行\n文字",
                 "高",
                 "3.5",
@@ -102,6 +108,8 @@ try:
     for d in info["domains"][1:]:
         assert rows(d=d)["total"] == 0
     row = rows()["rows"][0]
+    assert row["fields"][4:7] == ["", "多行\n文字", "高"]
+    row["fields"][4] = "历史领域值"
     row["fields"][2] = "=1+2"
     request("rows", row)
     request("rows", row, 409)
@@ -109,7 +117,16 @@ try:
     for mode, n in [("selected", 1), ("filter", 2), ("all", 4)]:
         w = request("export", dict(**scope, mode=mode, ids=[row["id"]], s=1))
         assert w.active.max_row == n + 1 and w.active["C2"].value == "00012"
+        assert [cell.value for cell in w.active[1]] == expected
+        assert [cell.value for cell in w.active[2]][5:] == ["多行\n文字", "高", "3.5", "李", "X", "V1", "test", "通过"]
         if mode == "selected":
+            exported = io.BytesIO()
+            w.save(exported)
+            other = dict(p=2, d="运控领域")
+            assert request("import?" + urlencode(other), exported.getvalue())["count"] == 1
+            restored = rows(**other)["rows"][0]["fields"]
+            assert restored == row["fields"][:4] + [""] + row["fields"][5:]
+            assert rows()["rows"][0]["fields"][4] == "历史领域值"
             assert w.active["D2"].data_type == "s"
     url = f"rows/{row['id']}?rev=2"
     request(url, None, 403, "DELETE")

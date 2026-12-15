@@ -38,6 +38,10 @@ with engine.begin() as c:
 
 domains = ["软件", "功能领域", "运控领域", "HELF领域"]
 headers = "子系统 父需求编号 需求编号 标题 PI 领域 变更说明 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果".split()
+# The API keeps the legacy field position so existing database rows stay intact.
+excel_indices = [i for i, name in enumerate(headers) if name != "领域"]
+excel_headers = [headers[i] for i in excel_indices]
+
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 sessions = {}
 attempts = {}
@@ -298,7 +302,7 @@ def export(x: dict):
     wb = Workbook()
     ws = wb.active
     ws.title = "需求"
-    ws.append(headers)
+    ws.append(excel_headers)
     if mode != "template":
         if mode == "selected":
             check(x.get("ids"), "请勾选记录")
@@ -312,12 +316,13 @@ def export(x: dict):
             x.get("ids") if mode == "selected" else None,
         )["rows"]
         for rownum, a in enumerate(rows, 2):
-            ws.append([a["sub"]] + a["fields"])
-            for colidx in range(1, 15):
+            values = [a["sub"]] + a["fields"]
+            ws.append([values[i] for i in excel_indices])
+            for colidx in range(1, len(excel_headers) + 1):
                 cell = ws.cell(rownum, colidx)
                 cell.data_type = "s"
                 cell.alignment = Alignment(wrap_text=True, vertical="center")
-    for i, w in enumerate([20, 20, 20, 38, 14, 18, 48, 12, 24, 18, 24, 18, 40, 40], 1):
+    for i, w in enumerate([20, 20, 20, 38, 14, 48, 12, 24, 18, 24, 18, 40, 40], 1):
         col = ws.column_dimensions[get_column_letter(i)]
         col.width = w
         col.number_format = "@"
@@ -354,9 +359,10 @@ def ingest(
         wb = load_workbook(io.BytesIO(content), read_only=True, keep_links=False)
         ws = wb.worksheets[0]
         ws.reset_dimensions()
-        rows = ws.iter_rows(max_col=15, max_row=5002)
+        rows = ws.iter_rows(max_col=len(excel_headers) + 1, max_row=5002)
         head = [v.value for v in next(rows)]
-        check(head == headers + [None], "表头与模板不一致，请按模板的 14 列顺序填写")
+        check("领域" not in head, "请删除旧表中的「领域」整列后再导入，或下载新版 13 列模板")
+        check(head == excel_headers + [None], "表头与模板不一致，请按模板的 13 列顺序填写")
         with engine.begin() as c:
             names = {
                 a.name: a.id
@@ -374,10 +380,13 @@ def ingest(
                         "请将公式或错误单元格转换为值",
                     )
                     vals = ["" if a.value is None else str(a.value) for a in cells]
-                    check(not vals[-1], "超出 14 列")
+                    check(not vals[-1], "超出 13 列")
                     name = vals[0].strip()
                     check(name in names, "子系统为空或未关联到当前项目")
-                    valid.append((p, names[name], d, encode(vals[1:-1])))
+                    fields = [""] * (len(headers) - 1)
+                    for index, value in zip(excel_indices[1:], vals[1:-1]):
+                        fields[index - 1] = value
+                    valid.append((p, names[name], d, encode(fields)))
                 except HTTPException as e:
                     errors.append(f"第 {n} 行：{e.detail}")
             if valid:
