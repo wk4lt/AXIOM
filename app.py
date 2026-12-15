@@ -57,6 +57,7 @@ domains = ["功能领域", "软件领域", "运控领域", "底软领域", "Test
 headers = "子系统 协同上游需求 需求编号 标题 PI 领域 变更说明 优先级 预估工作量(人天) 设计责任人 特性 合入版本 测试策略 真机验证结果 需求类型 目标领域 目标子系统 目标SR编号 父需求编号".split()
 excel_indices = [0, 18, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 6]
 excel_headers = [headers[i] for i in excel_indices]
+parent_types = {"SR": "IR", "AR": "SR"}
 targets = {
     "功能领域": ["软件领域", "运控领域", "底软领域", "TestBench"],
     "软件领域": ["运控领域", "底软领域", "TestBench", "DevBench"],
@@ -273,12 +274,18 @@ def validate(fields, domain, names):
     for i in (1, 13, 14, 15, 16, 17):
         fields[i] = fields[i].strip()
     kind, dest, sub, number = fields[13:17]
-    check(kind in ("SR", "AR") and fields[1], "请填写需求类型和需求编号")
-    if kind == "SR":
-        check(not any(c in fields[1] for c in ",，;；、\n\r"), "请填写一个 SR 编号")
-        check(not any(fields[14:]), "SR 的父需求编号和目标信息应留空")
+    check(kind in ("IR", "SR", "AR") and fields[1], "请填写需求类型和需求编号")
+    if kind == "IR":
+        check(not fields[17], "IR 是顶层需求，父需求编号应留空")
     else:
-        check(not any(c in fields[17] for c in ",，;；、\n\r"), "父需求编号只能填写一个本领域 SR 编号")
+        check(not any(c in fields[17] for c in ",，;；、\n\r"),
+              f"父需求编号只能填写一个本领域 {parent_types[kind]} 编号")
+    if kind in ("IR", "SR"):
+        check(not any(c in fields[1] for c in ",，;；、\n\r"), f"请填写一个 {kind} 编号")
+        check(dest in ("", "不涉及") and not sub and not number,
+              "IR 不允许跨领域协同，目标信息应留空" if kind == "IR" else "SR 的目标信息应留空")
+        fields[14] = ""
+    else:
         if dest in ("", "不涉及"):
             check(not sub and not number, "不涉及跨域时请清空目标子系统和目标SR编号")
             fields[14] = "不涉及"
@@ -308,16 +315,17 @@ def trace_rows(c, p):
         json_extract(fields,'$[13]'),json_extract(fields,'$[14]'),
         json_extract(fields,'$[15]'),json_extract(fields,'$[16]')
         FROM requirements r JOIN subsystems t ON t.id=r.s
-        WHERE r.p=? AND json_extract(fields,'$[13]') IN ('SR','AR') ORDER BY r.id"""
+        WHERE r.p=? AND json_extract(fields,'$[13]') IN ('IR','SR','AR') ORDER BY r.id"""
     for ident, sid, d, sub, parent_code, code, title, kind, dest, target_sub, number in c.exec_driver_sql(sql, (p,)):
         nodes[ident] = dict(id=ident, s=sid, d=d, sub=sub, code=code, title=title,
                             kind=kind, parentCode=parent_code, dest=dest, targetSub=target_sub,
                             number=number, links=[], issues=[], children=[], incoming=[])
         if kind == "SR":
             local.setdefault((d, sub, code), []).append(ident)
-            by_domain.setdefault((d, code), []).append(ident)
+        if kind in ("IR", "SR"):
+            by_domain.setdefault((d, kind, code), []).append(ident)
     for a in nodes.values():
-        if a["kind"] != "AR":
+        if a["kind"] not in parent_types:
             continue
         def resolve(matches, label):
             if len(matches) == 1:
@@ -325,11 +333,13 @@ def trace_rows(c, p):
             a["issues"].append(label + (" 重号" if matches else " 未找到"))
         parent = None
         if a["parentCode"]:
-            parent = resolve(by_domain.get((a["d"], a["parentCode"]), []), "父需求 SR")
+            expected = parent_types[a["kind"]]
+            parent = resolve(by_domain.get((a["d"], expected, a["parentCode"]), []),
+                             f"父需求 {expected}")
         if parent:
             nodes[parent]["children"].append(a["id"])
             a["parent"] = parent
-        if a["number"]:
+        if a["kind"] == "AR" and a["number"]:
             pairs = target_pairs(a["targetSub"], a["number"])
             for sub, code in pairs:
                 label = "目标 SR" if len(pairs) == 1 else f"目标 SR {sub} / {code}"
@@ -393,11 +403,19 @@ def tree_page(c, p, matches, page, size):
     nodes = {n["id"]: n for n in trace_rows(c, p)}
     matched = set(matches)
     roots = [i for i in matches if nodes.get(i, {}).get("parent") not in matched]
+    # Page complete local subtrees. Cross-domain AR links belong only in the trace.
+    page_roots = roots[(page - 1) * size:page * size]
     groups = {}
-    for ident in roots[(page - 1) * size:page * size]:
+    pending = list(page_roots)
+    while pending:
+        ident = pending.pop()
         node = nodes.get(ident)
-        groups[ident] = [k for k in node["children"] if k in matched] if node and node["kind"] == "SR" else []
-    page_ids = list(groups) + [i for children in groups.values() for i in children]
+        children = []
+        if node and node["kind"] in ("IR", "SR"):
+            children = [k for k in node["children"] if k in matched]
+        groups[ident] = children
+        pending.extend(children)
+    page_ids = list(groups)
     records = {}
     for item in c.exec_driver_sql(
         """SELECT r.*,t.name AS sub FROM requirements r JOIN subsystems t ON t.id=r.s
@@ -416,12 +434,12 @@ def tree_page(c, p, matches, page, size):
         if node.get("kind") == "AR":
             row["targets"] = node["links"]
             row["targetId"] = node["links"][0]["id"] if len(node["links"]) == 1 else None
-            row["parentId"] = node.get("parent")
+        row["parentId"] = node.get("parent")
         records[ident] = row
     for ident, children in groups.items():
         if children:
             records[ident]["children"] = [records[i] for i in children]
-    return [records[i] for i in groups], len(roots)
+    return [records[i] for i in page_roots], len(roots)
 
 
 def query(p, d, s=0, keyword="", pi="", ids=None, page=0, size=20, tree=False):
@@ -490,12 +508,13 @@ def export(x: dict):
     ws = wb.active
     ws.title = "需求"
     ws.append(excel_headers)
-    ws["B1"].comment = Comment("AR 填写本领域父 SR 编号，留空时独立显示。SR 留空。", "AXIOM")
+    ws["B1"].comment = Comment("IR 留空。SR 可填本领域 IR 编号，AR 可填本领域 SR 编号。留空时独立显示。", "AXIOM")
     ws["C1"].comment = Comment("可选的协同信息，不参与树形分组。", "AXIOM")
-    ws["O1"].comment = Comment("一条 AR 只选一个目标领域，可在该领域内关联多个 SR。", "AXIOM")
+    ws["N1"].comment = Comment("本领域层级为 IR → SR → AR。IR 不参与跨领域协同。", "AXIOM")
+    ws["O1"].comment = Comment("仅 AR 可填。每条 AR 只选一个目标领域，可在该领域内关联多个 SR。", "AXIOM")
     ws["P1"].comment = Comment("同一子系统只填一次。跨子系统用 Alt+Enter 换行，与 Q 列逐行对应。", "AXIOM")
     ws["Q1"].comment = Comment("多个目标 SR 用 Alt+Enter 换行，每行一个编号。每条 AR 只占一行。", "AXIOM")
-    for col, options in [("N", ["SR", "AR"]), ("O", targets.get(x.get("d"), []) + ["不涉及"])]:
+    for col, options in [("N", ["IR", "SR", "AR"]), ("O", targets.get(x.get("d"), []) + ["不涉及"])]:
         rule = DataValidation(type="list", formula1='"' + ",".join(options) + '"',
                               allow_blank=True, showErrorMessage=True, error="请从下拉列表中单选")
         ws.add_data_validation(rule)

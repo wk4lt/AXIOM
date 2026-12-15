@@ -81,12 +81,13 @@ const app = createApp({
         new Set(systems).size === 1 ? systems[0] : systems.join("\n"),
         pairs.map(p => p[2]).join("\n"));
     }
-    const parentSR = computed(() => nodes.value.filter(n => n.kind==="SR" && n.d===edit.value.d));
+    const parentKind = computed(() => ({SR:"IR", AR:"SR"} as Record<string,string>)[edit.value.fields[13]]);
+    const parents = computed(() => nodes.value.filter(n => n.kind===parentKind.value && n.d===edit.value.d));
     function changeType(kind:string) {
       const a = edit.value.fields;
       a[14] = kind==="AR" ? "不涉及" : "";
       a[15] = a[16] = "";
-      if (kind==="SR") a[17] = "";
+      a[17] = "";
     }
     async function refreshGraph() {
       const p = f.p;
@@ -120,9 +121,12 @@ const app = createApp({
     }
     const ctx = document.createElement("canvas").getContext("2d")!;
     const font = getComputedStyle(document.body).fontFamily;
-    const pageRows = computed(() => list.value.flatMap(row => [row, ...(row.children || [])]));
+    function flatten(rows: any[]): any[] {
+      return rows.flatMap(row => [row, ...flatten(row.children || [])]);
+    }
+    const pageRows = computed(() => flatten(list.value));
     function expandPage(expand: boolean) {
-      for (const row of list.value) {
+      for (const row of pageRows.value) {
         if (row.children?.length) table.value?.toggleRowExpansion(row, expand);
       }
     }
@@ -146,7 +150,7 @@ const app = createApp({
             width = Math.max(width, Math.ceil(ctx.measureText(row.fields.slice(14,17).join(" · ")).width) + 130);
           }
           const length = ctx.measureText(value.slice(0, 128).replace(/\s+/g, " ")).width;
-          width = Math.max(width, Math.ceil(length) + ([88, 85, 100, 118][index] ?? (index === 7 ? 52 : 32)));
+          width = Math.max(width, Math.ceil(length) + ([106, 85, 100, 118][index] ?? (index === 7 ? 52 : 32)));
           if (width >= cap) break;
         }
         result[label] = Math.max(heading, Math.min(cap, width));
@@ -393,7 +397,7 @@ const app = createApp({
       download,
       pick,
       widths, manual, resize, formIndices, tracing, nodes, graph, focus, rootId,
-      candidates, selectedSR, pickSR, showGraph, editNode, destinations, changeType, parentSR,
+      candidates, selectedSR, pickSR, showGraph, editNode, destinations, changeType, parentKind, parents,
     };
   },
 });
@@ -412,7 +416,7 @@ app.component("TraceNode", {
         <small v-if="node.incoming?.length">承接 {{node.incoming.length}} 条上游 AR</small>
         <em v-if="node.issues.length">{{node.issues.join(' · ')}}</em>
         <small v-for="t in node.links.filter(t=>!t.id)" :key="JSON.stringify(t)">{{node.dest}} · {{t.sub}} · {{t.code}}</small>
-        <small v-if="node.kind==='AR' && node.parentCode && !node.parent">父需求 {{node.parentCode}}</small>
+        <small v-if="node.parentCode && !node.parent">父需求 {{node.parentCode}}</small>
       </button>
       <div v-if="node.children.length" class="branches" :class="{cross:node.kind==='AR'}">
         <trace-node v-for="id in node.children" :key="id" :node="graph.get(id)" :graph="graph" :on-edit-node="onEditNode" />

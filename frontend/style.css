@@ -363,3 +363,7 @@ form label {
 .sr-picker .el-select__selection { max-height:170px; overflow-y:auto }
 .manual-sr { display:flex; gap:7px; align-items:center; margin-top:10px }
 .manual-sr .el-select { margin:0 }
+
+.req-tree .ir-row { --el-table-tr-bg-color:#f7f5ff }
+.req-tree .kind.IR, .trace-card.IR b { background:#ece6ff; color:#633bbc }
+.trace-card.IR { border-left-color:#7951cf }

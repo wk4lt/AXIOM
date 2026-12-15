@@ -89,7 +89,7 @@
       <div class="canvas" v-if="nodes.length">
         <trace-node v-for="n in focus" :key="n.id" :node="n" :graph="graph" :on-edit-node="editNode"/>
       </div>
-      <el-empty v-else description="请在领域页签中录入 SR 或 AR，或为已有需求补充类型" />
+      <el-empty v-else description="请在领域页签中录入 IR、SR 或 AR，或为已有需求补充类型" />
       <footer>共 {{nodes.length}} 条已分类需求 · {{nodes.filter(n=>n.issues.length).length}} 条待关联 · 点击卡片编辑需求或维护关联</footer>
     </template>
     <template v-else>
@@ -143,7 +143,7 @@
         class="req-tree"
         :tree-props="{children:'children', checkStrictly:true}"
         :indent="18"
-        :row-class-name="({row})=>row.fields[13]==='SR'?'sr-row':''"
+        :row-class-name="({row})=>row.fields[13]==='IR'?'ir-row':row.fields[13]==='SR'?'sr-row':''"
         border
         @header-dragend="resize"
         :data="list"
@@ -191,7 +191,7 @@
             </template>
             <template v-else-if="i===2">
               <span>{{row.fields[2]}}</span>
-              <span v-if="row.children" class="child-count">{{row.children.length}} 条 AR</span>
+              <span v-if="row.children" class="child-count">{{row.children.length}} 条 {{row.fields[13]==='IR'?'SR':'AR'}}</span>
               <div v-if="row.fields[13]==='AR' && m.targets[row.d]" class="ar-links">
                 <button class="bind-sr" @click="open('link',row)">{{row.fields[16]?'修改关联':'关联 SR'}}</button>
                 <div class="sr-links">
@@ -355,20 +355,20 @@
     <div class="grid editor">
       <label>需求类型
         <el-select v-model="edit.fields[13]" @change="changeType" placeholder="未分类">
-          <el-option value="SR"/><el-option value="AR"/>
+          <el-option value="IR"/><el-option value="SR"/><el-option value="AR"/>
         </el-select>
       </label>
       <label>需求编号<el-input v-model="edit.fields[1]" placeholder="请输入编号"/></label>
-      <label v-if="edit.fields[13]==='AR'">父需求编号
+      <label v-if="parentKind">父需求编号
         <el-select v-model="edit.fields[17]" filterable allow-create default-first-option clearable :value-on-clear="''"
-          placeholder="选择或输入本领域父 SR 编号">
-          <el-option v-for="n in parentSR" :key="n.id" :value="n.code">{{n.code}} · {{n.sub}} · {{n.title}}</el-option>
+          :placeholder="'选择或输入本领域父 '+parentKind+' 编号'">
+          <el-option v-for="n in parents" :key="n.id" :value="n.code">{{n.code}} · {{n.sub}} · {{n.title}}</el-option>
         </el-select>
       </label>
       <label>协同上游需求
         <el-input v-model="edit.fields[0]" placeholder="选填，不参与树形分组"/>
       </label>
-      <small class="wide" v-if="edit.fields[17] && parentSR.filter(n=>n.code===edit.fields[17]).length!==1">父需求未找到或重号，保存后将单独显示。</small>
+      <small class="wide" v-if="edit.fields[17] && parents.filter(n=>n.code===edit.fields[17]).length!==1">父需求 {{parentKind}} 未找到或重号，保存后将单独显示。</small>
       <sr-picker v-if="edit.fields[13]==='AR' && destinations.length" class="wide"
         :selected="selectedSR" :options="candidates" :domains="destinations" :systems="subs" @pick="pickSR"/>
       <label v-for="i in formIndices.filter(i=>i>=2 && i<=12)" :key="i"
@@ -415,7 +415,7 @@
       ><h3>已新增 {{report.count}} 条，失败 {{report.errors.length}} 条</h3>
       <p v-for="w in report.warnings">{{w}}</p><p v-for="e in report.errors">{{e}}</p></template
     >
-    <p>读取首个工作表，共 18 列。B 列为父需求编号，C 列为协同上游需求。多个目标 SR 在 Q 列用 Alt+Enter 换行，P 列填写共用子系统或逐行对应。第一列填写子系统名称，可包含多个子系统。</p>
+    <p>读取首个工作表，共 18 列。B 列父需求编号按 IR → SR → AR 填写，IR 无父需求且不参与跨领域协同。C 列为协同上游需求。多个目标 SR 在 Q 列用 Alt+Enter 换行，P 列填写共用子系统或逐行对应。第一列填写子系统名称，可包含多个子系统。</p>
     <el-alert
       title="每行都会新增。重复上传会产生重复记录。"
       type="warning"

@@ -294,6 +294,53 @@ try:
     print("PASS: independent parent, migration, clearing and reparenting")
     print("PASS: multi-target, shared SR, partial resolution, Excel round trip, rename")
     print("PASS: SR/AR, trace, rename, cross-subsystem, isolation, ambiguous matches, 18 columns")
+    # Child-first Excel import, with two IR rows rejected independently.
+    ir_scope = dict(p=1, d="功能领域")
+    ir_book = request("export", dict(**ir_scope, mode="template"))
+    sheet = ir_book.active
+    assert "IR" in sheet.data_validations.dataValidation[0].formula1
+    def ir_row(code, kind, parent="", dest="", system="", target=""):
+        return ["A", parent, "", code, "层级验证"] + [""] * 8 + [kind, dest, system, target, ""]
+
+    sheet.append(ir_row("L-AR", "AR", "L-SR"))
+    sheet.append(ir_row("L-SR", "SR", "L-IR"))
+    sheet.append(ir_row("L-SR2", "SR", "L-IR"))
+    sheet.append(ir_row("L-IR", "IR"))
+    sheet.append(ir_row("L-BAD", "IR", "L-SR"))
+    sheet.append(ir_row("L-CROSS", "IR", "", "软件领域", "A", "S2"))
+    buf = io.BytesIO()
+    ir_book.save(buf)
+    report = request("import?" + urlencode(ir_scope), buf.getvalue())
+    assert report["count"] == 4 and len(report["errors"]) == 2 and not report["warnings"]
+    level = rows(**ir_scope, tree=True, keyword="层级验证")
+    assert level["groups"] == 1 and level["total"] == 4
+    top = level["rows"][0]
+    mid = top["children"][0]
+    assert top["fields"][13] == "IR" and len(top["children"]) == 2
+    assert mid["parentId"] == top["id"] and mid["children"][0]["parentId"] == mid["id"]
+    assert rows(**ir_scope, tree=True, keyword="L-SR")["rows"][0]["fields"][13] == "SR"
+    flat = request("export", dict(**ir_scope, mode="filter", keyword="层级验证")).active
+    assert flat.max_column == 18 and flat.max_row == 5
+    assert {r[3]:r[1] for r in list(flat.values)[1:]} == {
+        "L-IR":None, "L-SR":"L-IR", "L-SR2":"L-IR", "L-AR":"L-SR"}
+    # Matching is by expected type and local domain. IR is never a cross-domain target.
+    ir_fields = ["", "IR-only", "内部需求"] + [""] * 10 + ["IR", "", "", "", ""]
+    request("rows", dict(p=2, d="软件领域", s=1, fields=ir_fields))
+    add("功能领域", 1, "A-WRONG", "F1", "软件领域", "A", "IR-only")
+    add("软件领域", 1, "A-LOCAL", "IR-only")
+    for domain, code, parent in [("功能领域", "OTHER-SR", "IR-only"),
+                                 ("软件领域", "LOCAL-SR", "IR-only"),
+                                 ("软件领域", "BAD-SR", "S2")]:
+        fields = ["", code, "父需求匹配"] + [""] * 10 + ["SR", "", "", "", parent]
+        request("rows", dict(p=2, d=domain, s=1, fields=fields))
+    ir_graph = graph()
+    assert not ir_graph["IR-only"]["incoming"]
+    assert ir_graph["IR-only"]["children"] == [ir_graph["LOCAL-SR"]["id"]]
+    assert "parent" not in ir_graph["OTHER-SR"] and "parent" not in ir_graph["BAD-SR"]
+    assert not ir_graph["A-WRONG"]["children"] and ir_graph["A-WRONG"]["issues"]
+    assert "parent" not in ir_graph["A-LOCAL"]
+    request("rows", dict(p=2, d="软件领域", s=1, fields=ir_fields[:14]+["DevBench","A","D1",""]),400)
+    print("PASS: IR hierarchy, filtering, Excel, invalid IR parents and cross-domain isolation")
     request("password", {"old": auth["password"], "password": "new-temporary-only"})
     assert not request("meta")["admin"]
     request("login", auth, 401)
