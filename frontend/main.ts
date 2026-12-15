@@ -66,16 +66,21 @@ const app = createApp({
         });
       return options.map(n => ({...n, ambiguous: seen.get(n.key)! > 1}));
     });
+    // Use compound keys so an unresolved reference survives editing the other links.
     const selectedSR = computed(() => {
       const [domain, sub, code] = edit.value.fields.slice(14);
-      return candidates.value.find(n => !n.ambiguous && n.d===domain && n.sub===sub && n.code===code)?.id;
+      if (!code) return [];
+      const subs = sub.split("\n");
+      return code.split("\n").map((c:string,i:number) =>
+        JSON.stringify([domain, subs.length === 1 ? subs[0] : subs[i], c]));
     });
-    function pickSR(id?: number) {
-      const target = candidates.value.find(n => n.id === id && !n.ambiguous);
-      edit.value.fields.splice(14, 3, target?.d || "不涉及", target?.sub || "", target?.code || "");
+    function pickSR(keys: string[]) {
+      const pairs = keys.map(k => JSON.parse(k));
+      const systems = pairs.map(p => p[1]);
+      edit.value.fields.splice(14, 3, pairs[0]?.[0] || "不涉及",
+        new Set(systems).size === 1 ? systems[0] : systems.join("\n"),
+        pairs.map(p => p[2]).join("\n"));
     }
-    const linkedSR = computed(() => nodes.value.filter(n => n.kind==="SR" &&
-      n.d===edit.value.fields[14] && n.sub===edit.value.fields[15]));
     const upstreamSR = computed(() => nodes.value.filter(n => n.kind==="SR" && n.d===edit.value.d));
     function changeType(kind:string) {
       const a = edit.value.fields;
@@ -265,8 +270,6 @@ const app = createApp({
       try {
         if (k === "edit" || k === "link") {
           if (!edit.value.s) return ElMessage.warning("请选择子系统");
-          if (k === "link" && !selectedSR.value && edit.value.fields[14] !== "不涉及")
-            return ElMessage.warning("请选择唯一的目标 SR，或点击解除关联");
           await api("rows", edit.value);
         } else if (k === "delete") {
           if (
@@ -390,7 +393,7 @@ const app = createApp({
       download,
       pick,
       widths, manual, resize, formIndices, tracing, nodes, graph, focus, rootId,
-      candidates, selectedSR, pickSR, showGraph, editNode, destinations, changeType, linkedSR, upstreamSR,
+      candidates, selectedSR, pickSR, showGraph, editNode, destinations, changeType, upstreamSR,
     };
   },
 });
@@ -408,7 +411,7 @@ app.component("TraceNode", {
         <span>{{node.title}}</span>
         <small v-if="node.incoming?.length">承接 {{node.incoming.length}} 条上游 AR</small>
         <em v-if="node.issues.length">{{node.issues.join(' · ')}}</em>
-        <small v-if="node.number && !node.children.length">{{node.dest}} · {{node.targetSub}} · {{node.number}}</small>
+        <small v-for="t in node.links.filter(t=>!t.id)" :key="JSON.stringify(t)">{{node.dest}} · {{t.sub}} · {{t.code}}</small>
         <small v-if="node.kind==='AR' && !node.parent">上游 {{node.upstream}}</small>
       </button>
       <div v-if="node.children.length" class="branches" :class="{cross:node.kind==='AR'}">
@@ -417,17 +420,58 @@ app.component("TraceNode", {
     </div>`
 });
 app.component("SrPicker", {
-  props: ["options", "selected"],
+  props: ["options", "selected", "domains", "systems"],
   emits: ["pick"],
+  setup(props, {emit}) {
+    const manual = ref(false), sub = ref(""), code = ref(""), manualDomain = ref("");
+    const domain = computed(() => props.selected.length ? JSON.parse(props.selected[0])[0] : "");
+    const available = computed(() => {
+      const seen = new Map();
+      for (const n of props.options) {
+        if (!domain.value || n.d === domain.value) seen.set(n.key, n);
+      }
+      for (const key of props.selected) {
+        if (!seen.has(key)) {
+          const [d, s, c] = JSON.parse(key);
+          seen.set(key, {key, label:[c,d,s,"待关联"].join(" · ")});
+        }
+      }
+      return [...seen.values()];
+    });
+    function append() {
+      const d = domain.value || manualDomain.value;
+      if (!d || !sub.value || !code.value.trim()) return ElMessage.warning("请填写完整的目标信息");
+      const key = JSON.stringify([d,sub.value,code.value.trim()]);
+      if (props.selected.includes(key)) return ElMessage.warning("该目标已选择");
+      emit("pick", [...props.selected, key]);
+      code.value = "";
+    }
+    return {domain, available, manual, sub, code, manualDomain, append};
+  },
   template: `
     <div class="sr-picker">
-      <strong>跨领域关联</strong>
-      <el-select :model-value="selected" filterable @change="$emit('pick', $event)"
-        placeholder="搜索目标 SR 编号、标题、领域或子系统"
-        no-data-text="暂无可选 SR，请确认目标需求已设置为 SR 类型">
-        <el-option v-for="n in options" :key="n.id" :value="n.id" :disabled="n.ambiguous"
+      <div class="line">
+        <strong>跨领域关联 · 已选 {{selected.length}} 条 SR</strong>
+        <el-button v-if="selected.length" link type="danger" @click="$emit('pick', [])">全部解除</el-button>
+        <el-button link type="primary" style="margin-left:auto" @click="manual=!manual">{{manual?'收起手填':'手动添加'}}</el-button>
+      </div>
+      <el-select :model-value="selected" multiple filterable :reserve-keyword="false" @update:model-value="$emit('pick', $event)"
+        placeholder="搜索目标 SR 编号、标题、领域或子系统，可多选"
+        no-data-text="暂无可选 SR，可手动添加">
+        <el-option v-for="n in available" :key="n.key" :value="n.key" :disabled="n.ambiguous && !selected.includes(n.key)"
           :label="n.label + (n.ambiguous ? '（重号）' : '')"/>
       </el-select>
+      <div class="manual-sr" v-if="manual">
+        <el-select v-if="!domain" v-model="manualDomain" placeholder="目标领域">
+          <el-option v-for="d in domains" :key="d" :value="d"/>
+        </el-select>
+        <el-select v-model="sub" filterable placeholder="目标子系统">
+          <el-option v-for="s in systems" :key="s.id" :value="s.name"/>
+        </el-select>
+        <el-input v-model="code" placeholder="目标 SR 编号" @keyup.enter="append"/>
+        <el-button @click="append" type="primary" plain>添加</el-button>
+      </div>
+      <p>{{domain ? '可继续选择' + domain + '的 SR，切换领域请先全部解除。' : '同一条 AR 的多个目标 SR 需属于同一领域，可跨子系统。'}}</p>
     </div>`
 });
 app.config.errorHandler = show;

@@ -233,6 +233,28 @@ try:
     print("PASS: functional AR link, rebind and unlink across all four allowed domains")
     link = g["A1"]["id"]
     request(f"rows/{link}?p=1", None, 404)
+    add("软件领域", 1, "S2")
+    add("软件领域", 2, "S3")
+    add("功能领域", 1, "A6", "F1", "软件领域", "B", "S1\nS3")
+    add("功能领域", 1, "A7", "F1", "软件领域", "B", "S1\nS1", 400)
+    add("功能领域", 1, "A7", "F1", "软件领域", "B\nA", "S1\nS2\nS3", 400)
+    ar = request(f"rows/{ar_id}?p=2")
+    ar["fields"][14:] = ["软件领域", "B\nA", "S1\nS2"]
+    request("rows", ar)
+    trace = graph()
+    assert trace["A2"]["children"] == [trace["S1"]["id"], trace["S2"]["id"]]
+    assert trace["A6"]["children"] == [trace["S1"]["id"], trace["S3"]["id"]]
+    assert len(trace["S1"]["incoming"]) == 4
+    assert trace["S2"]["incoming"] == [ar_id]
+    multi = request("export", dict(p=2,d="功能领域",mode="selected",ids=[ar_id]))
+    assert multi.active.max_row == 2 and multi.active.max_column == 17
+    assert multi.active["O2"].value == "B\nA" and multi.active["P2"].value == "S1\nS2"
+    multi.active["C2"] = "A7"
+    data = io.BytesIO()
+    multi.save(data)
+    result = request("import?" + urlencode(dict(p=2,d="功能领域")), data.getvalue())
+    assert result == {"count":1, "errors":[], "warnings":[]}
+    assert graph()["A7"]["children"] == trace["A2"]["children"]
     request("config", dict(table="subsystems", id=2, name="B2"))
     assert request(f"rows/{link}?p=2")["fields"][15] == "B2"
     assert not graph()["A1"]["issues"]
@@ -240,6 +262,11 @@ try:
     assert [c.value for c in exported.active[2]][12:] == ["AR","软件领域","B2","S1","跨系统"]
     add("软件领域", 2, "S1")
     assert graph()["A1"]["issues"] == ["目标 SR 重号"] and not graph()["A1"]["children"]
+    partial = rows(p=2, d="功能领域", tree=True, keyword="A7")["rows"][0]
+    assert partial["fields"][15] == "B2\nA"
+    assert [t["id"] for t in partial["targets"]] == [None, trace["S2"]["id"]]
+    assert graph()["A7"]["children"] == [trace["S2"]["id"]]
+    print("PASS: multi-target, shared SR, partial resolution, Excel round trip, rename")
     print("PASS: SR/AR, trace, rename, cross-subsystem, isolation, ambiguous matches, 17 columns")
     request("password", {"old": auth["password"], "password": "new-temporary-only"})
     assert not request("meta")["admin"]

@@ -356,3 +356,10 @@ form label {
 .link-summary { margin:10px 0 14px; overflow-wrap:anywhere; line-height:1.7 }
 .link-summary b { color:#155dcc }
 .link-summary .el-button { margin-left:10px }
+
+.sr-links { min-width:0 }
+.sr-links .target-link { max-width:100% }
+.sr-picker p { margin:8px 0 0; font-size:13px; color:#546987 }
+.sr-picker .el-select__selection { max-height:170px; overflow-y:auto }
+.manual-sr { display:flex; gap:7px; align-items:center; margin-top:10px }
+.manual-sr .el-select { margin:0 }

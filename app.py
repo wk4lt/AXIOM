@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import create_engine, event
 from sqlalchemy.exc import IntegrityError
 from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl.comments import Comment
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
@@ -206,12 +207,22 @@ def config(x: dict):
                     0 < len(name) <= 80 and not ILLEGAL_CHARACTERS_RE.search(name),
                     "名称应为 1 至 80 个字符",
                 )
+                if table == "subsystems":
+                    check("\n" not in name and "\r" not in name, "子系统名称不能含换行")
                 if ident:
                     if table == "subsystems":
                         q("BEGIN IMMEDIATE")
-                        q("""UPDATE requirements SET fields=json_set(fields,'$[15]',?),rev=rev+1
-                             WHERE json_extract(fields,'$[15]')=(SELECT name FROM subsystems WHERE id=?)""",
-                          (name, ident))
+                        old = q("SELECT name FROM subsystems WHERE id=?", (ident,)).scalar()
+                        updates = []
+                        for rid, raw in q("""SELECT id,fields FROM requirements
+                                WHERE instr(json_extract(fields,'$[15]'), ?) > 0""", (old,)):
+                            fields = unpack(raw)
+                            parts = fields[15].split("\n")
+                            if old in parts:
+                                fields[15] = "\n".join(name if x == old else x for x in parts)
+                                updates.append((encode(fields), rid))
+                        if updates:
+                            q("UPDATE requirements SET fields=?,rev=rev+1 WHERE id=?", updates)
                     q("UPDATE " + table + " SET name=? WHERE id=?", (name, ident))
                 else:
                     return q(
@@ -236,6 +247,16 @@ def encode(fields):
     return json.dumps(fields, ensure_ascii=False)
 
 
+def target_pairs(sub, number):
+    """One shared subsystem or one subsystem per SR, in Excel line order."""
+    subs = [v.strip() for v in sub.replace("\r\n", "\n").split("\n")]
+    codes = [v.strip() for v in number.replace("\r\n", "\n").split("\n")]
+    if len(subs) == 1:
+        subs *= len(codes)
+    check(len(subs) == len(codes), "目标子系统请填一个共用值，或与目标 SR 编号逐行对应")
+    return list(zip(subs, codes))
+
+
 def validate(fields, domain, names):
     raw = encode(fields)
     check(len(fields) == 17, "请刷新页面后使用新版表单")
@@ -256,8 +277,13 @@ def validate(fields, domain, names):
             fields[14] = "不涉及"
         else:
             check(dest in targets.get(domain, []), "目标领域不允许或选择了多个领域")
-            check(sub in names, "请选择当前项目中的目标子系统")
-            check(number and not any(c in number for c in ",，;；、\n\r"), "请填写一个目标SR编号")
+            pairs = target_pairs(sub, number)
+            for system, code in pairs:
+                check(system in names, "请选择当前项目中的目标子系统")
+                check(code and not any(c in code for c in ",，;；、\r"), "目标 SR 编号每行填写一个，不能留空行")
+            check(len(set(pairs)) == len(pairs), "同一子系统的目标 SR 编号不能重复")
+            fields[15] = pairs[0][0] if len({s for s, _ in pairs}) == 1 else "\n".join(s for s, _ in pairs)
+            fields[16] = "\n".join(code for _, code in pairs)
     return encode(fields)
 
 
@@ -279,7 +305,7 @@ def trace_rows(c, p):
     for ident, sid, d, sub, upstream, code, title, kind, dest, target_sub, number in c.exec_driver_sql(sql, (p,)):
         nodes[ident] = dict(id=ident, s=sid, d=d, sub=sub, code=code, title=title,
                             kind=kind, upstream=upstream, dest=dest, targetSub=target_sub,
-                            number=number, issues=[], children=[], incoming=[])
+                            number=number, links=[], issues=[], children=[], incoming=[])
         if kind == "SR":
             local.setdefault((d, sub, code), []).append(ident)
             by_domain.setdefault((d, code), []).append(ident)
@@ -295,11 +321,14 @@ def trace_rows(c, p):
             nodes[parent]["children"].append(a["id"])
             a["parent"] = parent
         if a["number"]:
-            key = (a["dest"], a["targetSub"], a["number"])
-            target = resolve(local.get(key, []), "目标 SR")
-            if target:
-                a["children"].append(target)
-                nodes[target]["incoming"].append(a["id"])
+            pairs = target_pairs(a["targetSub"], a["number"])
+            for sub, code in pairs:
+                label = "目标 SR" if len(pairs) == 1 else f"目标 SR {sub} / {code}"
+                target = resolve(local.get((a["dest"], sub, code), []), label)
+                a["links"].append(dict(sub=sub, code=code, id=target))
+                if target:
+                    a["children"].append(target)
+                    nodes[target]["incoming"].append(a["id"])
     return list(nodes.values())
 
 
@@ -376,7 +405,8 @@ def tree_page(c, p, matches, page, size):
             for i in node.get("incoming", [])
         ]
         if node.get("kind") == "AR":
-            row["targetId"] = next(iter(node["children"]), None)
+            row["targets"] = node["links"]
+            row["targetId"] = node["links"][0]["id"] if len(node["links"]) == 1 else None
             row["parentId"] = node.get("parent")
         records[ident] = row
     for ident, children in groups.items():
@@ -451,6 +481,9 @@ def export(x: dict):
     ws = wb.active
     ws.title = "需求"
     ws.append(excel_headers)
+    ws["N1"].comment = Comment("一条 AR 只选一个目标领域，可在该领域内关联多个 SR。", "AXIOM")
+    ws["O1"].comment = Comment("同一子系统只填一次。跨子系统用 Alt+Enter 换行，与 P 列逐行对应。", "AXIOM")
+    ws["P1"].comment = Comment("多个目标 SR 用 Alt+Enter 换行，每行一个编号。每条 AR 只占一行。", "AXIOM")
     for col, options in [("M", ["SR", "AR"]), ("N", targets.get(x.get("d"), []) + ["不涉及"])]:
         rule = DataValidation(type="list", formula1='"' + ",".join(options) + '"',
                               allow_blank=True, showErrorMessage=True, error="请从下拉列表中单选")

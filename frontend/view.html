@@ -191,12 +191,21 @@
               <span v-if="row.children" class="child-count">{{row.children.length}} 条 AR</span>
               <div v-if="row.fields[13]==='AR' && m.targets[row.d]" class="ar-links">
                 <button class="bind-sr" @click="open('link',row)">{{row.fields[16]?'修改关联':'关联 SR'}}</button>
-                <button v-if="row.targetId" class="target-link" @click="editNode(row.targetId)">→ {{row.fields[14]}} · {{row.fields[15]}} · {{row.fields[16]}}</button>
-                <span v-else-if="row.fields[16]">{{row.fields[14]}} · {{row.fields[15]}} · {{row.fields[16]}}</span>
+                <div class="sr-links">
+                  <template v-for="t in row.targets" :key="JSON.stringify(t)">
+                    <button v-if="t.id" class="target-link" @click="editNode(t.id)">→ {{row.fields[14]}} · {{t.sub}} · {{t.code}}</button>
+                    <div v-else>{{row.fields[14]}} · {{t.sub}} · {{t.code}}（待关联）</div>
+                  </template>
+                </div>
               </div>
               <small v-if="row.issues.length" class="tree-issue">{{row.issues.join(' · ')}}</small>
             </template>
-            <el-link v-else-if="i===16 && row.targetId" type="primary" @click="editNode(row.targetId)">{{row.fields[i]}}</el-link>
+            <template v-else-if="(i===15 || i===16) && row.targets?.length">
+              <div v-for="t in row.targets" :key="JSON.stringify(t)">
+                <el-link v-if="i===16 && t.id" type="primary" @click="editNode(t.id)">{{t.code}}</el-link>
+                <span v-else>{{i===15?t.sub:t.code}}</span>
+              </div>
+            </template>
             <span v-else-if="i===6"
               class="tag"
               :class="{'high':row.fields[i]==='高','mid':row.fields[i]==='中','low':row.fields[i]==='低'}"
@@ -324,13 +333,7 @@
       <b>{{edit.fields[1]}}</b> · {{edit.d}} · {{subs.find(s=>s.id===edit.s)?.name}}
       <div>{{edit.fields[2]}}</div>
     </div>
-    <sr-picker :selected="selectedSR" :options="candidates" @pick="pickSR"/>
-    <div class="link-summary" v-if="edit.fields[16]">
-      → {{edit.fields[14]}} · {{edit.fields[15]}} · {{edit.fields[16]}}
-      <el-button type="danger" link @click="pickSR()">解除关联</el-button>
-    </div>
-    <p v-else>不涉及跨域关联</p>
-    <small>每条 AR 最多关联一条 SR。多条 AR 可选择同一条 SR。</small>
+    <sr-picker :selected="selectedSR" :options="candidates" :domains="destinations" :systems="subs" @pick="pickSR"/>
   </template>
   <template v-else-if="panel==='edit'">
     <div class="hint line">
@@ -354,32 +357,14 @@
       </label>
       <label>需求编号<el-input v-model="edit.fields[1]" placeholder="请输入编号"/></label>
       <sr-picker v-if="edit.fields[13]==='AR' && destinations.length" class="wide"
-        :selected="selectedSR" :options="candidates" @pick="pickSR"/>
+        :selected="selectedSR" :options="candidates" :domains="destinations" :systems="subs" @pick="pickSR"/>
       <label v-if="edit.fields[13]!=='SR'">协同上游需求
         <el-select v-model="edit.fields[0]" filterable allow-create default-first-option clearable placeholder="选择或输入本领域 SR 编号">
           <el-option v-for="n in upstreamSR" :key="n.id" :value="n.code">{{n.code}} · {{n.sub}} · {{n.title}}</el-option>
         </el-select>
       </label>
       <template v-if="edit.fields[13]==='AR'">
-        <label>目标领域
-          <el-select v-model="edit.fields[14]" @change="edit.fields[15]=edit.fields[16]=''">
-            <el-option value="不涉及"/><el-option v-for="d in destinations" :key="d" :value="d"/>
-          </el-select>
-        </label>
-        <template v-if="destinations.includes(edit.fields[14])">
-          <label>目标子系统
-            <el-select v-model="edit.fields[15]" filterable @change="edit.fields[16]=''">
-              <el-option v-for="a in subs" :key="a.id" :value="a.name"/>
-            </el-select>
-          </label>
-          <label>目标SR编号
-            <el-select v-model="edit.fields[16]" :disabled="!edit.fields[15]" filterable allow-create default-first-option placeholder="选择或输入目标 SR 编号">
-              <el-option v-for="n in linkedSR" :key="n.id" :value="n.code">{{n.code}} · {{n.title}}</el-option>
-            </el-select>
-          </label>
-        </template>
         <small class="wide" v-if="edit.fields[0] && upstreamSR.filter(n=>n.code===edit.fields[0]).length!==1">上游 SR 未找到或重号，保存后将显示为待关联。</small>
-        <small class="wide" v-if="edit.fields[16] && linkedSR.filter(n=>n.code===edit.fields[16]).length!==1">目标 SR 未找到或重号，保存后将显示为待关联。</small>
       </template>
       <label v-for="i in formIndices.filter(i=>i>=2 && i<=12)" :key="i"
         :class="{wide:[2,3,5,10,11,12].includes(i)}"
@@ -425,7 +410,7 @@
       ><h3>已新增 {{report.count}} 条，失败 {{report.errors.length}} 条</h3>
       <p v-for="w in report.warnings">{{w}}</p><p v-for="e in report.errors">{{e}}</p></template
     >
-    <p>读取首个工作表，共 17 列。第一列填写子系统名称，可包含多个子系统。</p>
+    <p>读取首个工作表，共 17 列。多个目标 SR 在 P 列用 Alt+Enter 换行，O 列填写共用子系统或逐行对应。第一列填写子系统名称，可包含多个子系统。</p>
     <el-alert
       title="每行都会新增。重复上传会产生重复记录。"
       type="warning"
