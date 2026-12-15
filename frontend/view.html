@@ -173,7 +173,8 @@
             <el-popover v-if="i===0 && row.incoming.length" trigger="click" placement="bottom-start" :width="380">
               <template #reference>
                 <div>
-                  <div v-if="row.fields[0]">{{row.fields[0]}}</div>
+                  <div v-if="!m.sources[row.d] && row.fields[0]">{{row.fields[0]}}</div>
+                  <small v-if="row.pending?.length" class="tree-issue">{{row.pending.length}} 条待关联</small>
                   <button class="source-link">{{row.incoming[0].code}}<b v-if="row.incoming.length>1">+{{row.incoming.length-1}}</b></button>
                 </div>
               </template>
@@ -184,6 +185,9 @@
                 </button>
               </div>
             </el-popover>
+            <button v-else-if="i===0 && row.fields[13]==='SR' && m.sources[row.d]" class="bind-sr" @click="open('edit',row)">
+              {{row.fields[0] || '关联上游 AR'}}
+            </button>
             <el-link v-else-if="i===17 && row.parentId" type="primary" @click="editNode(row.parentId)">{{row.fields[17]}}</el-link>
             <template v-else-if="i===1">
               <b v-if="row.fields[13]" class="kind" :class="row.fields[13]">{{row.fields[13]}}</b>
@@ -201,6 +205,7 @@
                   </template>
                 </div>
               </div>
+              <button v-if="row.fields[13]==='SR' && m.sources[row.d] && row.incoming.length" class="bind-sr" @click="open('edit',row)">修改上游</button>
               <small v-if="row.issues.length" class="tree-issue">{{row.issues.join(' · ')}}</small>
             </template>
             <template v-else-if="(i===15 || i===16) && row.targets?.length">
@@ -348,7 +353,7 @@
         ><el-option v-for="a in subs" :key="a.id" :label="a.name" :value="a.id"
       /></el-select>
     </div>
-    <div v-if="edit.fields[13]==='SR' && graph.get(edit.id)?.incoming.length" class="sources">
+    <div v-if="edit.fields[13]==='SR' && !sourceDomains && graph.get(edit.id)?.incoming.length" class="sources">
       承接上游 AR
       <span v-for="id in graph.get(edit.id).incoming" :key="id">{{graph.get(id).d}} · {{graph.get(id).sub}} · {{graph.get(id).code}}</span>
     </div>
@@ -364,7 +369,19 @@
           <el-option v-for="n in parents" :key="n.id" :value="n.code">{{n.code}} · {{n.sub}} · {{n.title}}</el-option>
         </el-select>
       </label>
-      <label v-if="m.orders[edit.d].includes(1)">协同上游需求
+      <div class="sr-picker wide upstream-picker" v-if="sourceDomains">
+        <div class="line">
+          <strong>协同上游需求 · 已选 {{selectedAR.length}} 条 AR</strong>
+          <el-button link type="danger" v-if="selectedAR.length" @click="pickAR([])">全部解除</el-button>
+        </div>
+        <el-select :model-value="selectedAR" @update:model-value="pickAR" filterable multiple
+          :reserve-keyword="false" allow-create default-first-option placeholder="选择或输入上游 AR 编号，可多选">
+          <el-option v-for="n in upstreamOptions" :key="n.key" :value="n.key" :label="n.label"
+            :disabled="n.disabled && !selectedAR.includes(n.key)"/>
+        </el-select>
+        <p>上游仅限{{sourceDomains.join('或')}}。同一条 SR 只能选一个来源领域，切换请先清空。可输入「领域|子系统|AR编号」后按回车。</p>
+      </div>
+      <label v-else-if="m.orders[edit.d].includes(1)">协同上游需求
         <el-input v-model="edit.fields[0]" placeholder="选填，不参与树形分组"/>
       </label>
       <small class="wide" v-if="showParent && edit.fields[17] && parents.filter(n=>n.code===edit.fields[17]).length!==1">父需求 {{parentKind}} 未找到或重号，保存后将单独显示。</small>
@@ -416,6 +433,7 @@
       <p v-for="w in report.warnings">{{w}}</p><p v-for="e in report.errors">{{e}}</p></template
     >
     <p>读取首个工作表，共 {{formIndices.length+1}} 列。请使用当前领域模板。第一列填写子系统名称，可包含多个子系统。<span v-if="formIndices.includes(14)">多个协同下游SR编号用 Alt+Enter 换行，协同下游子系统填共用值或逐行对应。</span></p>
+    <p v-if="m.sources[f.d]">SR 的协同上游需求可填{{m.sources[f.d].join('或')}}的 AR，同一来源每行一个编号。重号请填写「领域|子系统|AR编号」。</p>
     <el-alert
       title="每行都会新增。重复上传会产生重复记录。"
       type="warning"

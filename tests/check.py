@@ -386,6 +386,76 @@ try:
     assert "parent" not in ir_graph["A-LOCAL"]
     request("rows", dict(p=2, d="软件领域", s=1, fields=ir_fields[:14]+["DevBench","A","D1",""]),400)
     print("PASS: IR hierarchy, filtering, Excel, invalid IR parents and cross-domain isolation")
+    # Downstream-side SR declarations must obey the same cardinality as AR edits.
+    def receive(domain, code, upstream, status=200):
+        fields = [upstream, code, "承接测试"] + [""]*10 + ["SR", "", "", "", ""]
+        return request("rows", dict(p=2, d=domain, s=2, fields=fields), status)
+
+    def item(code):
+        return request("rows/" + str(graph()[code]["id"]) + "?p=2")
+
+    add("功能领域", 1, "FA-1", "F1")
+    add("功能领域", 2, "FA-2", "F1")
+    add("软件领域", 1, "SA-1", "S2")
+    add("软件领域", 2, "SA-2", "S2")
+    receive("运控领域", "MC1", "功能领域|A|FA-1\n功能领域|B2|FA-2")
+    receive("运控领域", "MC2", "FA-1")
+    g = graph()
+    assert g["MC1"]["incoming"] == [g["FA-1"]["id"], g["FA-2"]["id"]]
+    assert g["FA-1"]["children"] == [g["MC1"]["id"], g["MC2"]["id"]]
+    assert item("FA-1")["fields"][14:17] == ["运控领域","B2","MC1\nMC2"]
+    assert set(item("MC1")["fields"][0].splitlines()) == {"功能领域|A|FA-1","功能领域|B2|FA-2"}
+    receive("运控领域", "BOTH", "FA-1\nSA-1", 400)
+    receive("底软领域", "WRONG", "FA-1", 400)
+    receive("DevBench", "NO", "功能领域|A|FA-1", 400)
+    receive("DevBench", "NO", "FA-1", 400)
+    receive("DevBench", "DB1", "SA-1")
+    receive("TestBench", "TB1", "软件领域|A|LATE")
+    assert graph()["TB1"]["issues"]
+    add("软件领域", 1, "LATE", "S2")
+    assert graph()["TB1"]["incoming"] == [graph()["LATE"]["id"]]
+    receive("底软领域", "BS1", "SA-2")
+    assert graph()["BS1"]["incoming"] == [graph()["SA-2"]["id"]]
+    add("软件领域", 1, "FORBIDDEN", "S2", "运控领域", "B2", "MC1", 400)
+    assert "FORBIDDEN" not in graph()
+    # Remove one SR from the AR side, then remove the other side's declaration.
+    ar = item("FA-1")
+    ar["fields"][16] = "MC1"
+    request("rows", ar)
+    assert not graph()["MC2"]["incoming"]
+    assert len(graph()["MC1"]["incoming"]) == 2
+    sr = item("MC1")
+    sr["fields"][0] = "功能领域|B2|FA-2"
+    request("rows", sr)
+    assert not graph()["FA-1"]["children"] and len(graph()["MC1"]["incoming"]) == 1
+    data = request("export", dict(p=2,d="运控领域",mode="selected",ids=[sr["id"]]))
+    assert data.active["C2"].value == "功能领域|B2|FA-2"
+    data.active["D2"] = "MC3"
+    data.active.append(["B2", "", "FA-2\nSA-1", "BAD3"] + [""] * 12 + ["SR"])
+    buf = io.BytesIO()
+    data.save(buf)
+    report = request("import?" + urlencode(dict(p=2,d="运控领域")),buf.getvalue())
+    assert report["count"] == 1 and len(report["errors"]) == 1, report
+    assert len(graph()["MC3"]["incoming"]) == 1 and "BAD3" not in graph()
+    # A previous release allowed mixed sources. Do not silently pick either.
+    receive("TestBench", "MIXED", "")
+    with app.engine.begin() as c:
+        for d, code, parent in [("功能领域","OLD-F","F1"), ("软件领域","OLD-S","S2")]:
+            values = ["",code,"历史"] + [""]*10 + ["AR","TestBench","B2","MIXED",parent]
+            c.exec_driver_sql("INSERT INTO requirements(p,s,d,fields) VALUES(2,1,?,?)",
+                              (d,app.encode(values)))
+    assert graph()["MIXED"]["issues"] and not graph()["MIXED"]["incoming"]
+    obsolete = item("OLD-F")
+    obsolete["fields"][14:17] = ["不涉及","",""]
+    request("rows", obsolete)
+    assert graph()["MIXED"]["incoming"] == [graph()["OLD-S"]["id"]]
+    stale = item("MIXED")
+    stale["linkSnapshot"] = [""]
+    request("rows", stale, 409)
+    request("config", dict(table="subsystems", id=2, name="B3"))
+    assert item("MC3")["fields"][0] == "功能领域|B3|FA-2"
+    assert len(graph()["MC3"]["incoming"]) == 1
+    print("PASS: upstream selection, reciprocal editing, exclusive source, pending links and Excel")
     request("password", {"old": auth["password"], "password": "new-temporary-only"})
     assert not request("meta")["admin"]
     request("login", auth, 401)

@@ -1,4 +1,5 @@
 import io, json, os, time, secrets, hashlib, sqlite3, sys, getpass, zipfile
+from collections import defaultdict
 from pathlib import Path
 from urllib.parse import quote
 from fastapi import FastAPI, Request, HTTPException, Response, Depends
@@ -72,6 +73,10 @@ targets = {
     "功能领域": ["软件领域", "运控领域", "底软领域", "TestBench"],
     "软件领域": ["运控领域", "底软领域", "TestBench", "DevBench"],
 }
+
+
+sources = {d: [src for src in targets if d in targets[src]]
+           for d in ("运控领域", "底软领域", "TestBench", "DevBench")}
 
 
 def unpack(raw):
@@ -198,7 +203,7 @@ def meta(r: Request):
             ]
             for t in ["projects", "subsystems", "links"]
         }
-    return dict(**tables, domains=domains, headers=headers, order=column_order[1:], orders=orders, targets=targets, admin=admin(r))
+    return dict(**tables, domains=domains, headers=headers, order=column_order[1:], orders=orders, targets=targets, sources=sources, admin=admin(r))
 
 
 @app.post("/api/config", dependencies=[Depends(require)])
@@ -233,12 +238,22 @@ def config(x: dict):
                         q("BEGIN IMMEDIATE")
                         old = q("SELECT name FROM subsystems WHERE id=?", (ident,)).scalar()
                         updates = []
-                        for rid, raw in q("""SELECT id,fields FROM requirements
-                                WHERE instr(json_extract(fields,'$[15]'), ?) > 0""", (old,)):
+                        for rid, domain, raw in q("""SELECT id,d,fields FROM requirements
+                                WHERE instr(json_extract(fields,'$[15]'), ?) > 0
+                                   OR instr(json_extract(fields,'$[0]'), ?) > 0""", (old,old)):
                             fields = unpack(raw)
                             parts = fields[15].split("\n")
                             if old in parts:
                                 fields[15] = "\n".join(name if x == old else x for x in parts)
+                            if domain in sources and fields[13] == "SR":
+                                lines = []
+                                for line in fields[0].splitlines():
+                                    parts = line.split("|", 2)
+                                    if len(parts) == 3 and parts[1].strip() == old:
+                                        line = "|".join([parts[0], name, parts[2]])
+                                    lines.append(line)
+                                fields[0] = "\n".join(lines)
+                            if fields != unpack(raw):
                                 updates.append((encode(fields), rid))
                         if updates:
                             q("UPDATE requirements SET fields=?,rev=rev+1 WHERE id=?", updates)
@@ -276,6 +291,28 @@ def target_pairs(sub, number):
     return list(zip(subs, codes))
 
 
+def upstream_refs(text):
+    """One reference per line: code, domain|code, or domain|subsystem|code."""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line == "不涉及":
+            continue
+        parts = [v.strip() for v in line.split("|", 2)]
+        yield (parts[0] if len(parts) > 1 else "",
+               parts[1] if len(parts) == 3 else "", parts[-1])
+
+
+def reference(a):
+    return "|".join((a["d"], a["sub"], a["code"]))
+
+
+def downstream_fields(dest, pairs):
+    if not pairs:
+        return ["不涉及", "", ""]
+    systems, codes = zip(*pairs)
+    return [dest, systems[0] if len(set(systems)) == 1 else "\n".join(systems), "\n".join(codes)]
+
+
 def validate(fields, domain, names):
     raw = encode(fields)
     check(len(fields) == 18, "请刷新页面后使用新版表单")
@@ -285,6 +322,14 @@ def validate(fields, domain, names):
         fields[i] = fields[i].strip()
     kind, dest, sub, number = fields[13:17]
     check(kind in ("IR", "SR", "AR") and fields[1], "请填写需求类型和需求编号")
+    if kind == "SR" and domain in sources:
+        refs = list(upstream_refs(fields[0]))
+        check(len(set(refs)) == len(refs), "协同上游 AR 不能重复")
+        check(len({d for d, _, _ in refs if d}) <= 1, "同一条 SR 的上游只能来自一个领域")
+        for d, source_sub, code in refs:
+            check(not d or d in sources[domain], f"{domain}上游只允许选择" + "或".join(sources[domain]))
+            check(not source_sub or source_sub in names, "上游子系统未关联到当前项目")
+            check(code, "请填写上游 AR 编号")
     if kind == "IR":
         check(not fields[17], "IR 是顶层需求，父需求编号应留空")
     else:
@@ -306,8 +351,7 @@ def validate(fields, domain, names):
                 check(system in names, "请选择当前项目中的协同下游子系统")
                 check(code and not any(c in code for c in ",，;；、\r"), "协同下游SR编号每行填写一个，不能留空行")
             check(len(set(pairs)) == len(pairs), "同一子系统的协同下游SR编号不能重复")
-            fields[15] = pairs[0][0] if len({s for s, _ in pairs}) == 1 else "\n".join(s for s, _ in pairs)
-            fields[16] = "\n".join(code for _, code in pairs)
+            fields[14:17] = downstream_fields(dest, pairs)
     return encode(fields)
 
 
@@ -317,19 +361,117 @@ def project_names(c, p):
     )}
 
 
+def upstream_links(nodes, local):
+    """Combine the two entry directions without creating duplicate graph edges."""
+    index = defaultdict(list)
+    origins = defaultdict(set)
+    routes = defaultdict(set)
+    proposals = []
+    linked = set()
+    resolved = defaultdict(set)
+    for ar in nodes.values():
+        if ar["kind"] != "AR" or ar["d"] not in targets:
+            continue
+        for key in [("", "", ar["code"]), (ar["d"], "", ar["code"]),
+                    (ar["d"], ar["sub"], ar["code"])]:
+            index[key].append(ar)
+        for link in ar["links"]:
+            routes[ar["id"]].add(ar["dest"])
+            origins[ar["dest"], link["sub"], link["code"]].add(ar["d"])
+
+    for sr in nodes.values():
+        if sr["kind"] != "SR" or sr["d"] not in sources:
+            continue
+        key = sr["d"], sr["sub"], sr["code"]
+        allowed = sources[sr["d"]]
+        for ref in upstream_refs(sr["rawUpstream"]):
+            d, sub, code = ref
+            if d and d not in allowed:
+                sr["conflict"] = "上游只允许选择" + "或".join(allowed)
+                continue
+            matches = index[ref]
+            candidates = [a for a in matches if a["d"] in allowed]
+            if not candidates and matches:
+                sr["conflict"] = "上游只允许选择" + "或".join(allowed)
+                continue
+            if d:
+                origins[key].add(d)
+            if len(candidates) != 1 or len(local[key]) != 1:
+                sr["issues"].append(f"上游 AR {code} " + ("重号" if candidates else "未找到"))
+                continue
+            ar = candidates[0]
+            origins[key].add(ar["d"])
+            routes[ar["id"]].add(sr["d"])
+            proposals.append((ar, sr, ref))
+
+    # A conflicting legacy reference stays visible for correction; never pick a side silently.
+    for sr in nodes.values():
+        if sr["kind"] == "SR" and len(origins[sr["d"], sr["sub"], sr["code"]]) > 1:
+            sr["conflict"] = "同一条 SR 的上游只能来自一个领域"
+    for ar in nodes.values():
+        if ar["kind"] != "AR":
+            continue
+        for link in ar["links"]:
+            if len(origins[ar["dest"], link["sub"], link["code"]]) > 1:
+                ar["conflict"] = "该 SR 已有其他领域的上游 AR"
+                link["id"] = None
+            elif link["id"]:
+                linked.add((ar["id"], link["id"]))
+    for ar, sr, ref in proposals:
+        if len(routes[ar["id"]]) > 1:
+            sr["conflict"] = f'{ar["code"]} 已关联其他下游领域'
+            ar["conflict"] = "同一条 AR 只能关联一个下游领域"
+            continue
+        if sr.get("conflict"):
+            continue
+        edge = (ar["id"], sr["id"])
+        if edge not in linked:
+            linked.add(edge)
+            ar["dest"] = sr["d"]
+            ar["links"].append(dict(sub=sr["sub"], code=sr["code"], id=sr["id"]))
+        resolved[sr["id"]].add(ref)
+    for n in nodes.values():
+        if n.get("conflict"):
+            n["issues"].append(n["conflict"])
+        if n["kind"] == "AR":
+            for link in n["links"]:
+                if link["id"]:
+                    n["children"].append(link["id"])
+                    nodes[link["id"]]["incoming"].append(n["id"])
+    for sr in nodes.values():
+        if sr["kind"] == "SR" and sr["d"] in sources:
+            lines = []
+            for ref in upstream_refs(sr["rawUpstream"]):
+                if ref in resolved[sr["id"]]:
+                    continue
+                lines.append("|".join(v for v in ref if v))
+            sr["pending"] = lines
+            sr["upstream"] = "\n".join(lines + [reference(nodes[i]) for i in sr["incoming"]])
+        sr.pop("rawUpstream", None)
+
+
+def display_fields(raw, node):
+    fields = unpack(raw)
+    if node and "upstream" in node:
+        fields[0] = node["upstream"]
+    if node and node["kind"] == "AR" and node["links"]:
+        fields[14:17] = downstream_fields(node["dest"], [(t["sub"], t["code"]) for t in node["links"]])
+    return fields
+
+
 def trace_rows(c, p):
     # Resolve against the entire project, independent of list filters and import order.
     nodes, local, by_domain = {}, {}, {}
     sql = """SELECT r.id,r.s,r.d,t.name, json_extract(fields,'$[17]'),
         json_extract(fields,'$[1]'),json_extract(fields,'$[2]'),
         json_extract(fields,'$[13]'),json_extract(fields,'$[14]'),
-        json_extract(fields,'$[15]'),json_extract(fields,'$[16]')
+        json_extract(fields,'$[15]'),json_extract(fields,'$[16]'),json_extract(fields,'$[0]')
         FROM requirements r JOIN subsystems t ON t.id=r.s
         WHERE r.p=? AND json_extract(fields,'$[13]') IN ('IR','SR','AR') ORDER BY r.id"""
-    for ident, sid, d, sub, parent_code, code, title, kind, dest, target_sub, number in c.exec_driver_sql(sql, (p,)):
+    for ident, sid, d, sub, parent_code, code, title, kind, dest, target_sub, number, upstream in c.exec_driver_sql(sql, (p,)):
         nodes[ident] = dict(id=ident, s=sid, d=d, sub=sub, code=code, title=title,
                             kind=kind, parentCode=parent_code, dest=dest, targetSub=target_sub,
-                            number=number, links=[], issues=[], children=[], incoming=[])
+                            number=number, rawUpstream=upstream, links=[], issues=[], children=[], incoming=[])
         if kind == "SR":
             local.setdefault((d, sub, code), []).append(ident)
         if kind in ("IR", "SR"):
@@ -355,9 +497,7 @@ def trace_rows(c, p):
                 label = "协同下游 SR" if len(pairs) == 1 else f"协同下游 SR {sub} / {code}"
                 target = resolve(local.get((a["dest"], sub, code), []), label)
                 a["links"].append(dict(sub=sub, code=code, id=target))
-                if target:
-                    a["children"].append(target)
-                    nodes[target]["incoming"].append(a["id"])
+    upstream_links(nodes, local)
     return list(nodes.values())
 
 
@@ -370,9 +510,59 @@ def trace(p: int):
 @app.get("/api/rows/{ident}")
 def detail(ident: int, p: int):
     with engine.connect() as c:
+        c.exec_driver_sql("BEGIN")
         row = c.exec_driver_sql("SELECT * FROM requirements WHERE p=? AND id=?", (p, ident)).mappings().first()
         check(row, "需求已删除，请刷新", 404)
-        return {**row, "fields": unpack(row["fields"])}
+        node = next((n for n in trace_rows(c, p) if n["id"] == ident), None)
+        return {**row, "fields": display_fields(row["fields"], node)}
+
+
+def edit_links(c, p, ident, fields, sid, snapshot):
+    """On explicit relinking, remove reverse declarations inside the same transaction."""
+    q = c.exec_driver_sql
+    before = {n["id"]: n for n in trace_rows(c, p)}
+    node = before.get(ident)
+    if not node:
+        return fields
+    raw = q("SELECT fields FROM requirements WHERE id=?", (ident,)).scalar()
+    previous = unpack(raw)
+    visible = display_fields(raw, node)
+    source = node["kind"] == "AR" and node["d"] in targets
+    sink = node["kind"] == "SR" and node["d"] in sources
+    if not source and not sink:
+        return fields
+    pos = slice(14, 17) if source else slice(0, 1)
+    check(snapshot is None or snapshot == visible[pos], "协同关系已更新，请刷新后重试", 409)
+    if fields[13] == node["kind"] and fields[pos] == visible[pos] and (
+        fields[1] == previous[1] and sid == node["s"]
+    ):
+        fields[pos] = previous[pos]
+        return fields
+    related = node["children"] if source else node["incoming"]
+    for other_id in related:
+        other = before[other_id]
+        other_raw = q("SELECT fields FROM requirements WHERE id=?", (other_id,)).scalar()
+        values = unpack(other_raw)
+        if source:
+            if other["d"] not in sources:
+                continue
+            # Keep unresolvable lines and the declarations of other ARs.
+            keep = []
+            for line in values[0].splitlines():
+                refs = list(upstream_refs(line))
+                if refs:
+                    d, sub, code = refs[0]
+                    if (not d or d == node["d"]) and (not sub or sub == node["sub"]) and code == node["code"]:
+                        continue
+                keep.append(line)
+            values[0] = "\n".join(keep)
+        elif values[14] == node["d"] and values[16]:
+            keep = [pair for pair in target_pairs(values[15], values[16])
+                    if pair != (node["sub"], node["code"])]
+            values[14:17] = downstream_fields(values[14], keep)
+        if values != unpack(other_raw):
+            q("UPDATE requirements SET fields=?,rev=rev+1 WHERE id=?", (encode(values), other_id))
+    return fields
 
 
 @app.post("/api/rows")
@@ -381,6 +571,9 @@ def save(x: dict):
     with engine.begin() as c:
         c.exec_driver_sql("BEGIN IMMEDIATE")
         fields = validate(x.get("fields"), x["d"], project_names(c, x.get("p")))
+        if x.get("id"):
+            fields = encode(edit_links(c, x.get("p"), x["id"], unpack(fields),
+                                       x.get("s"), x.get("linkSnapshot")))
         args = (x.get("s"), fields, x.get("p"), x["d"])
         if x.get("id"):
             result = c.exec_driver_sql(
@@ -389,9 +582,12 @@ def save(x: dict):
             )
             check(result.rowcount, "记录已更新或删除，请刷新后重试", 409)
         else:
-            c.exec_driver_sql(
+            result = c.exec_driver_sql(
                 "INSERT INTO requirements(s,fields,p,d) VALUES(?,?,?,?)", args
             )
+        ident = x.get("id") or result.lastrowid
+        node = next((n for n in trace_rows(c, x["p"]) if n["id"] == ident), {})
+        check(not node.get("conflict"), node.get("conflict", "协同关系冲突"))
     return True
 
 
@@ -435,7 +631,8 @@ def tree_page(c, p, matches, page, size):
         ident = item["id"]
         node = nodes.get(ident, {})
         row = dict(item)
-        row["fields"] = unpack(row["fields"])
+        row["fields"] = display_fields(row["fields"], node)
+        row["pending"] = node.get("pending", [])
         row["issues"] = node.get("issues", [])
         row["incoming"] = [
             {k: nodes[i][k] for k in ("id", "d", "sub", "code", "title")}
@@ -481,8 +678,9 @@ def query(p, d, s=0, keyword="", pi="", ids=None, page=0, size=20, tree=False):
                 sql += " LIMIT ? OFFSET ?"
                 args.extend([size, (page - 1) * size])
             rows = [dict(a) for a in c.exec_driver_sql(sql, tuple(args)).mappings()]
+            nodes = {n["id"]: n for n in trace_rows(c, p)}
             for a in rows:
-                a["fields"] = unpack(a["fields"])
+                a["fields"] = display_fields(a["fields"], nodes.get(a["id"]))
             groups = total
         pis = [
             a[0]
@@ -530,6 +728,9 @@ def export(x: dict):
         16: "共用一个子系统时只填一次。跨子系统用 Alt+Enter 换行，与协同下游SR编号逐行对应。",
         17: "多个协同下游SR编号用 Alt+Enter 换行，每行一个编号。每条 AR 只占一行。",
     }
+    if domain in sources:
+        notes[1] = ("SR 填写上游 AR，每行一个编号，或 领域|子系统|AR编号。"
+                    "同一 SR 只允许一个来源领域：" + "、".join(sources[domain]))
     for key, note in notes.items():
         if key in letters:
             ws[letters[key] + "1"].comment = Comment(note, "AXIOM")
@@ -643,7 +844,15 @@ def ingest(
                         "INSERT INTO requirements(p,s,d,fields) VALUES(?,?,?,?)", args
                     ).lastrowid
                     imported[ident] = line
-                for node in trace_rows(c, p):
+                graph = trace_rows(c, p)
+                rejected = [n for n in graph if n["id"] in imported and n.get("conflict")]
+                for node in rejected:
+                    line = imported.pop(node["id"])
+                    errors.append(f"第 {line} 行：{node['conflict']}")
+                    c.exec_driver_sql("DELETE FROM requirements WHERE id=?", (node["id"],))
+                if rejected:
+                    graph = trace_rows(c, p)
+                for node in graph:
                     if node["id"] in imported and node["issues"]:
                         line = imported[node["id"]]
                         warnings.append(f"第 {line} 行已导入，待关联：" + "、".join(node["issues"]))
@@ -655,7 +864,7 @@ def ingest(
 
         logging.exception("Import failed")
         raise HTTPException(400, "导入已回滚，请检查工作簿格式和数据库状态") from e
-    return {"count": len(valid), "errors": errors, "warnings": warnings}
+    return {"count": len(imported) if valid else 0, "errors": errors, "warnings": warnings}
 
 
 app.mount("/", StaticFiles(directory=root / "static", html=True))

@@ -69,7 +69,8 @@ const app = createApp({
         .map(n => {
           const key = JSON.stringify([n.d, n.sub, n.code]);
           seen.set(key, (seen.get(key) || 0) + 1);
-          return { ...n, key, label: [n.code, n.d, n.sub, n.title].join(" · ") };
+          const taken = n.incoming.some((id:number) => graph.value.get(id)?.d !== edit.value.d);
+          return { ...n, key, taken, label: [n.code, n.d, n.sub, n.title].join(" · ") + (taken ? "（已有其他领域上游）" : "") };
         });
       return options.map(n => ({...n, ambiguous: seen.get(n.key)! > 1}));
     });
@@ -87,6 +88,27 @@ const app = createApp({
       edit.value.fields.splice(14, 3, pairs[0]?.[0] || "不涉及",
         new Set(systems).size === 1 ? systems[0] : systems.join("\n"),
         pairs.map(p => p[2]).join("\n"));
+    }
+    const sourceDomains = computed(() => edit.value.fields[13] === "SR" ? m.sources?.[edit.value.d] : undefined);
+    const selectedAR = computed(() => (edit.value.fields[0] || "").split("\n").filter(Boolean));
+    const upstreamOptions = computed(() => {
+      const options = new Map();
+      for (const n of nodes.value) {
+        if (n.kind !== "AR" || !sourceDomains.value?.includes(n.d)) continue;
+        const key = [n.d, n.sub, n.code].join("|");
+        const other = n.dest && n.dest !== "不涉及" && n.dest !== edit.value.d;
+        const disabled = options.has(key) || other;
+        const reason = options.has(key) ? "（重号）" : other ? "（已关联" + n.dest + "）" : "";
+        options.set(key, {key, d:n.d, disabled, label:[n.code,n.d,n.sub,n.title].join(" · ") + reason});
+      }
+      for (const key of selectedAR.value) {
+        if (!options.has(key)) options.set(key, {key, d:key.includes("|") ? key.split("|")[0] : "", label:key+"（待关联）"});
+      }
+      const locked = selectedAR.value.map((k:string) => options.get(k)?.d).find(Boolean);
+      return [...options.values()].filter(n => !locked || n.d===locked || selectedAR.value.includes(n.key));
+    });
+    function pickAR(keys:string[]) {
+      edit.value.fields[0] = keys.join("\n");
     }
     const parentKind = computed(() => ({SR:"IR", AR:"SR"} as Record<string,string>)[edit.value.fields[13]]);
     const showParent = computed(() => !!parentKind.value && (!tracing.value || parentKind.value === "SR"));
@@ -153,7 +175,7 @@ const app = createApp({
         let width = Math.max(heading, index === 3 ? 170 : 76);
         for (const row of pageRows.value) {
           const text = index ? row.fields[index - 1] : row.sub;
-          const value = index === 1 && !text && row.incoming?.length ? row.incoming[0].code : index === 2 && !text ? "查看 / 编辑" : text;
+          const value = index === 1 && row.incoming?.length ? row.incoming[0].code : index === 2 && !text ? "查看 / 编辑" : text;
           if (index === 3 && row.fields[16]) {
             width = Math.max(width, Math.ceil(ctx.measureText(row.fields.slice(14,17).join(" · ")).width) + 130);
           }
@@ -260,6 +282,9 @@ const app = createApp({
           ? {id: row.id, rev: row.rev, p: row.p, d: row.d, s: row.s, fields: [...row.fields]}
           : { p: f.p, d: f.d, s: f.s || undefined, fields: Array(18).fill("") };
         if (!row) edit.value.fields[13] = "SR";
+        else if (sourceDomains.value) edit.value.linkSnapshot = [row.fields[0]];
+        else if (row.fields[13] === "AR" && m.targets[row.d])
+          edit.value.linkSnapshot = row.fields.slice(14,17);
         if (!tracing.value) refreshGraph().catch(show);
       }
       panel.value = k;
@@ -405,7 +430,7 @@ const app = createApp({
       download,
       pick,
       widths, manual, resize, formIndices, tracing, traceNodes, graph, focus, rootId,
-      candidates, selectedSR, pickSR, showGraph, editNode, destinations, changeType, parentKind, showParent, parents,
+      sourceDomains, selectedAR, upstreamOptions, pickAR, candidates, selectedSR, pickSR, showGraph, editNode, destinations, changeType, parentKind, showParent, parents,
     };
   },
 });
@@ -470,7 +495,7 @@ app.component("SrPicker", {
       <el-select :model-value="selected" multiple filterable :reserve-keyword="false" @update:model-value="$emit('pick', $event)"
         placeholder="搜索协同下游SR编号、标题、领域或子系统，可多选"
         no-data-text="暂无可选 SR，可手动添加">
-        <el-option v-for="n in available" :key="n.key" :value="n.key" :disabled="n.ambiguous && !selected.includes(n.key)"
+        <el-option v-for="n in available" :key="n.key" :value="n.key" :disabled="(n.ambiguous || n.taken) && !selected.includes(n.key)"
           :label="n.label + (n.ambiguous ? '（重号）' : '')"/>
       </el-select>
       <div class="manual-sr" v-if="manual">
